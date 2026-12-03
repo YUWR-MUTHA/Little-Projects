@@ -6,6 +6,9 @@ so you don't need a whole browser tab open.
 - **Drag** the top bar to move it; drag any edge to resize.
 - **Stays on top** of other windows (toggle with the 📌 button).
 - **Ctrl+Shift+Space** (Windows/Linux) or **Cmd+Shift+Space** (Mac) shows/hides it from anywhere.
+- **Hides on screen edges:** drag it against any edge or corner and it tucks away into a
+  thin orange strip when your mouse leaves. Point at the strip to slide it back out.
+  If you clicked into it, it stays open until you click somewhere else. Drag it away from the edge to undock.
 - Remembers where you put it and keeps you signed in.
 - Uses your normal Claude account, so it needs no API key and costs nothing extra.
 
@@ -49,8 +52,10 @@ After the first time, you only need `npm start` from the `claude-widget` folder.
 ## Make it a double-click app (optional)
 
 ```bash
-npm run dist
+npx electron-builder --win
 ```
+
+(On Mac use `--mac`.)
 
 This builds an installer in the `dist/` folder (`.dmg` on Mac, `.exe` on Windows).
 The app isn't signed, so the first time you open it:

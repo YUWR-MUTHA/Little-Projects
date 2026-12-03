@@ -1,7 +1,7 @@
 {
   "name": "claude-widget",
   "productName": "Claude Widget",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A small floating, draggable, always-on-top window for claude.ai",
   "main": "main.js",
   "scripts": {

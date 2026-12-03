@@ -1,17 +1,37 @@
 const {
-  app, BaseWindow, WebContentsView, globalShortcut, ipcMain, shell, session, screen,
+  app, BaseWindow, WebContentsView, View, globalShortcut, ipcMain, shell, session, screen,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
 const BAR_HEIGHT = 32;
+const MIN_SIZE = [300, 250];
 const HOTKEY = 'CommandOrControl+Shift+Space';
 const HOME_URL = 'https://claude.ai/new';
 // Hosts allowed to load inside the widget (claude.ai itself plus sign-in providers).
 const IN_APP_HOSTS = ['claude.ai', 'anthropic.com', 'accounts.google.com', 'appleid.apple.com'];
 
-let win, bar, chat;
+// Edge docking
+const SNAP = 30;          // px from a screen edge that counts as "docked"
+const PEEK = 6;           // thickness of the strip left showing on an edge
+const CORNER = 18;        // size of the square left showing in a corner
+const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
+const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
+const ACCENT = '#d97757';
+const DARK = '#262624';
+
+let win, bar, chat, handle;
 let pinned = true;
+
+let dock = null;          // { h: 'left'|'right'|null, v: 'top'|'bottom'|null }
+let collapsed = false;    // tucked away into the edge strip
+let fullBounds = null;    // window size/position while open (remembered when collapsed)
+let animating = false;
+let userMoving = false;
+let moveTimer = null;
+let quietUntil = 0;       // ignore move/resize events we caused ourselves
+let outsideSince = 0;
+let overStripSince = 0;
 
 // ---------- remember position / size between launches ----------
 const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
@@ -22,7 +42,8 @@ function loadState() {
 
 function saveState() {
   try {
-    fs.writeFileSync(stateFile(), JSON.stringify({ bounds: win.getBounds(), pinned }));
+    const bounds = collapsed ? fullBounds : win.getBounds();
+    fs.writeFileSync(stateFile(), JSON.stringify({ bounds, pinned }));
   } catch { /* not critical */ }
 }
 
@@ -39,10 +60,21 @@ const isInApp = (url) => {
   } catch { return false; }
 };
 
+const contains = (r, p) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height;
+
 function layout() {
   const [w, h] = win.getContentSize();
+  if (collapsed) {
+    handle.setBounds({ x: 0, y: 0, width: w, height: h });
+    return;
+  }
   bar.setBounds({ x: 0, y: 0, width: w, height: BAR_HEIGHT });
   chat.setBounds({ x: 0, y: BAR_HEIGHT, width: w, height: Math.max(0, h - BAR_HEIGHT) });
+}
+
+function setBoundsQuietly(b) {
+  quietUntil = Date.now() + 400;
+  win.setBounds(b);
 }
 
 function setPinned(value) {
@@ -52,16 +84,174 @@ function setPinned(value) {
   bar.webContents.send('pinned', pinned);
 }
 
+// ---------- edge docking ----------
+
+// Is there another monitor on the other side of this edge? (Then it's not a real edge.)
+function hasNeighbor(edge, display, b) {
+  const a = display.bounds;
+  const cx = b.x + b.width / 2;
+  const cy = b.y + b.height / 2;
+  const p = {
+    left: { x: a.x - 2, y: cy },
+    right: { x: a.x + a.width + 1, y: cy },
+    top: { x: cx, y: a.y - 2 },
+    bottom: { x: cx, y: a.y + a.height + 1 },
+  }[edge];
+  return screen.getAllDisplays().some((d) => d.id !== display.id && contains(d.bounds, p));
+}
+
+// After the user drops the window: snap it to a nearby edge/corner, or undock it.
+function checkDock() {
+  if (collapsed || animating) return;
+  const b = win.getBounds();
+  const display = screen.getDisplayMatching(b);
+  const a = display.workArea;
+
+  let h = null;
+  let v = null;
+  if (b.x <= a.x + SNAP) h = 'left';
+  else if (b.x + b.width >= a.x + a.width - SNAP) h = 'right';
+  if (b.y <= a.y + SNAP) v = 'top';
+  else if (b.y + b.height >= a.y + a.height - SNAP) v = 'bottom';
+  if (h && hasNeighbor(h, display, b)) h = null;
+  if (v && hasNeighbor(v, display, b)) v = null;
+
+  dock = h || v ? { h, v } : null;
+  outsideSince = 0;
+  if (!dock) return;
+
+  const n = { ...b };
+  if (h === 'left') n.x = a.x;
+  if (h === 'right') n.x = a.x + a.width - b.width;
+  if (v === 'top') n.y = a.y;
+  if (v === 'bottom') n.y = a.y + a.height - b.height;
+  if (n.x !== b.x || n.y !== b.y) setBoundsQuietly(n);
+}
+
+// Where the little strip/square goes when tucked away.
+function stripBounds() {
+  const f = fullBounds;
+  const a = screen.getDisplayMatching(f).workArea;
+  const { h, v } = dock;
+  if (h && v) {
+    return {
+      x: h === 'left' ? a.x : a.x + a.width - CORNER,
+      y: v === 'top' ? a.y : a.y + a.height - CORNER,
+      width: CORNER,
+      height: CORNER,
+    };
+  }
+  if (h) {
+    return { x: h === 'left' ? a.x : a.x + a.width - PEEK, y: f.y, width: PEEK, height: f.height };
+  }
+  return { x: f.x, y: v === 'top' ? a.y : a.y + a.height - PEEK, width: f.width, height: PEEK };
+}
+
+function animate(from, to, done) {
+  animating = true;
+  const steps = 8;
+  let i = 0;
+  const timer = setInterval(() => {
+    i += 1;
+    const k = 1 - Math.pow(1 - i / steps, 3); // ease-out
+    const lerp = (p, q) => Math.round(p + (q - p) * k);
+    win.setBounds({
+      x: lerp(from.x, to.x), y: lerp(from.y, to.y),
+      width: Math.max(1, lerp(from.width, to.width)), height: Math.max(1, lerp(from.height, to.height)),
+    });
+    if (i >= steps) {
+      clearInterval(timer);
+      quietUntil = Date.now() + 400;
+      animating = false;
+      if (done) done();
+    }
+  }, 14);
+}
+
+function collapse() {
+  if (collapsed || animating || !dock) return;
+  fullBounds = win.getBounds();
+  collapsed = true;
+  overStripSince = 0;
+  bar.setVisible(false);
+  chat.setVisible(false);
+  handle.setBackgroundColor(DARK);
+  handle.setVisible(true);
+  win.setMinimumSize(1, 1);
+  win.setResizable(false);
+  layout();
+  animate(fullBounds, stripBounds(), () => {
+    handle.setBackgroundColor(ACCENT);
+    layout();
+  });
+}
+
+function expand(focus) {
+  if (!collapsed || animating) return;
+  handle.setBackgroundColor(DARK);
+  animate(win.getBounds(), fullBounds, () => {
+    collapsed = false;
+    outsideSince = 0;
+    handle.setVisible(false);
+    bar.setVisible(true);
+    chat.setVisible(true);
+    win.setMinimumSize(...MIN_SIZE);
+    win.setResizable(true);
+    layout();
+    if (focus) { win.focus(); chat.webContents.focus(); }
+  });
+}
+
+// Watch the mouse: slide out when it rests on the strip, tuck away when it leaves.
+function pollMouse() {
+  if (!dock || animating || userMoving || !win.isVisible() || win.isMinimized()) return;
+  const p = screen.getCursorScreenPoint();
+  const b = win.getBounds();
+  const near = { x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4 };
+  const now = Date.now();
+
+  if (collapsed) {
+    if (!contains(near, p)) { overStripSince = 0; return; }
+    if (!overStripSince) overStripSince = now;
+    if (now - overStripSince >= SHOW_DELAY) expand(false);
+    return;
+  }
+
+  // Stay open while the mouse is over it, or while you're typing in it.
+  if (contains(near, p) || win.isFocused()) { outsideSince = 0; return; }
+  if (!outsideSince) outsideSince = now;
+  if (now - outsideSince >= HIDE_DELAY) collapse();
+}
+
+// Moving/resizing by the user (not by us) -> re-check docking once they let go.
+function onUserMoveOrResize() {
+  if (collapsed || animating || Date.now() < quietUntil) return;
+  userMoving = true;
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(endUserMove, 500);
+}
+
+function endUserMove() {
+  clearTimeout(moveTimer);
+  if (!userMoving) return;
+  userMoving = false;
+  checkDock();
+}
+
+// ---------- show / hide ----------
 function showWidget() {
   if (win.isMinimized()) win.restore();
   win.show();
+  if (collapsed) { expand(true); return; }
   win.focus();
   chat.webContents.focus();
 }
 
 function toggleWidget() {
-  if (win.isVisible() && win.isFocused() && !win.isMinimized()) win.hide();
-  else showWidget();
+  if (collapsed) { showWidget(); return; }
+  if (win.isVisible() && win.isFocused() && !win.isMinimized()) {
+    if (dock) { collapse(); win.blur(); } else win.hide();
+  } else showWidget();
 }
 
 // ---------- window ----------
@@ -72,10 +262,10 @@ function createWindow() {
 
   win = new BaseWindow({
     ...bounds,
-    minWidth: 300,
-    minHeight: 250,
+    minWidth: MIN_SIZE[0],
+    minHeight: MIN_SIZE[1],
     frame: false,
-    backgroundColor: '#262624',
+    backgroundColor: DARK,
     title: 'Claude Widget',
   });
 
@@ -104,13 +294,25 @@ function createWindow() {
     if (!isInApp(url)) { event.preventDefault(); shell.openExternal(url); }
   });
 
+  // The coloured strip shown when tucked into an edge.
+  handle = new View();
+  handle.setBackgroundColor(ACCENT);
+  handle.setVisible(false);
+
   win.contentView.addChildView(bar);
   win.contentView.addChildView(chat);
+  win.contentView.addChildView(handle);
   layout();
   setPinned(pinned);
 
-  win.on('resize', layout);
+  win.on('resize', () => { layout(); onUserMoveOrResize(); });
+  win.on('move', onUserMoveOrResize);
+  win.on('moved', endUserMove);     // Windows / macOS: fired when the drag ends
+  win.on('resized', endUserMove);
   win.on('close', saveState);
+
+  checkDock();
+  setInterval(pollMouse, 100);
 }
 
 // ---------- buttons in the bar ----------
