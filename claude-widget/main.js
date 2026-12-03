@@ -101,6 +101,8 @@ function setPinned(value) {
 const frameSubs = new Set();
 let lastFrameAt = 0;
 let backupTimer = null;
+let screenFrames = [];    // timestamps of screen-synced frames in the current animation
+let backupFrames = 0;     // frames the backup timer had to fill in
 
 function runFrames(now) {
   for (const cb of [...frameSubs]) cb(now);
@@ -110,24 +112,36 @@ function runFrames(now) {
 function onEveryFrame(cb) {
   frameSubs.add(cb);
   if (frameSubs.size === 1) {
+    screenFrames = [];
+    backupFrames = 0;
     ticker.webContents.send('frames', true);
     backupTimer = setInterval(() => {
       const now = performance.now();
-      if (now - lastFrameAt > 50) runFrames(now);
+      if (now - lastFrameAt > 50) { backupFrames += 1; runFrames(now); }
     }, 16);
   }
   return () => {
     if (!frameSubs.delete(cb) || frameSubs.size) return;
     ticker.webContents.send('frames', false);
     clearInterval(backupTimer);
+    reportFrameRate();
   };
 }
 
 ipcMain.on('frame', (event) => {
   if (!ticker || event.sender !== ticker.webContents) return;
   lastFrameAt = performance.now();
+  if (frameSubs.size) screenFrames.push(lastFrameAt);
   runFrames(lastFrameAt);
 });
+
+// Tell the bar how many frames per second the last animation actually ran at.
+function reportFrameRate() {
+  const n = screenFrames.length;
+  if (n < 10) return; // too short to measure
+  const fps = ((n - 1) * 1000) / (screenFrames[n - 1] - screenFrames[0]);
+  bar.webContents.send('fps', { fps: Math.round(fps * 10) / 10, backup: backupFrames });
+}
 
 // '#d97757' + opacity 0..1 -> '#AARRGGBB'
 const withAlpha = (hex, a) => '#' + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0') + hex.slice(1);

@@ -49,9 +49,21 @@
     pin.title = on ? 'Keep on top: on (click to turn off)' : 'Keep on top: off (click to turn on)';
   });
   window.widget.onUpdateReady(() => { document.getElementById('update').style.display = 'block'; });
-  window.widget.onVersion((v) => {
-    document.querySelector('.title').title = 'Claude Widget v' + v;
-    document.getElementById('ver').textContent = 'v' + v;
+  let version = '';
+  let fpsText = '';
+  let fpsTimer = null;
+  const showVersion = () => {
+    document.querySelector('.title').title =
+      'Claude Widget v' + version + (fpsText ? '\nLast animation: ' + fpsText : '');
+    document.getElementById('ver').textContent = 'v' + version + (fpsTimer ? ' · ' + fpsText : '');
+  };
+  window.widget.onVersion((v) => { version = v; showVersion(); });
+  // After a fling/animation, briefly show the frame rate it actually ran at.
+  window.widget.onFps(({ fps, backup }) => {
+    fpsText = fps + ' fps' + (backup ? ' (' + backup + ' timer frames)' : '');
+    clearTimeout(fpsTimer);
+    fpsTimer = setTimeout(() => { fpsTimer = null; showVersion(); }, 4000);
+    showVersion();
   });
 </script>
 </body>
