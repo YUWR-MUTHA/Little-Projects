@@ -27,6 +27,19 @@ cd Little-Projects/claude-widget
 npm install
 ```
 
+Newer versions of npm don't let Electron finish setting itself up until you approve it.
+If `npm install` printed an `install-scripts` warning about `electron`, run these two:
+
+```bash
+npm install-scripts approve electron
+```
+
+```bash
+node node_modules/electron/install.js
+```
+
+Then start it:
+
 ```bash
 npm start
 ```
