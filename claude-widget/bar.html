@@ -36,17 +36,24 @@
   <button id="back"   title="Back">&#8592;</button>
   <button id="new"    title="New chat">+</button>
   <button id="reload" title="Reload">&#8635;</button>
+  <button id="big"    title="Open as the full Claude page">&#10530;</button>
   <button id="pin"    title="Keep on top">&#128204;</button>
   <button id="hide"   title="Minimize">&#8211;</button>
   <button id="close"  title="Quit">&#215;</button>
 <script>
-  for (const id of ['update', 'back', 'new', 'reload', 'pin', 'hide', 'close']) {
+  for (const id of ['update', 'back', 'new', 'reload', 'big', 'pin', 'hide', 'close']) {
     document.getElementById(id).addEventListener('click', () => window.widget.send(id));
   }
   window.widget.onPinned((on) => {
     const pin = document.getElementById('pin');
     pin.classList.toggle('on', on);
     pin.title = on ? 'Keep on top: on (click to turn off)' : 'Keep on top: off (click to turn on)';
+  });
+  window.widget.onBig((on) => {
+    const b = document.getElementById('big');
+    b.innerHTML = on ? '&#10529;' : '&#10530;';
+    b.title = on ? 'Shrink back to the widget' : 'Open as the full Claude page';
+    b.classList.toggle('on', on);
   });
   window.widget.onUpdateReady(() => { document.getElementById('update').style.display = 'block'; });
   let version = '';

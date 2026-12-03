@@ -25,6 +25,7 @@ const CORNER_ARM = 46;    // length of each arm of the L-shaped corner tab
 const TAB_GLOW = 14;      // extra transparent room around the strip for its glow
 const SLIDE_OUT_MS = 280; // sliding off the screen edge
 const SLIDE_IN_MS = 260;  // sliding back in
+const GROW_MS = 240;      // growing into the full-size Claude window and back
 const QUIET_MS = 120;     // after we move the window ourselves, ignore its move events this long
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
 const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
@@ -52,6 +53,7 @@ let outsideSince = 0;
 let overStripSince = 0;
 let samples = [];         // recent window positions while you drag, to measure speed
 let flingTimer = null;
+let big = null;           // while grown into a full-size window: what to go back to
 
 // ---------- remember position / size between launches ----------
 const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
@@ -62,7 +64,7 @@ function loadState() {
 
 function saveState() {
   try {
-    const bounds = collapsed ? fullBounds : win.getBounds();
+    const bounds = big ? big.bounds : collapsed ? fullBounds : win.getBounds();
     fs.writeFileSync(stateFile(), JSON.stringify({ bounds, pinned }));
   } catch { /* not critical */ }
 }
@@ -77,6 +79,13 @@ const isInApp = (url) => {
   try {
     const host = new URL(url).hostname;
     return IN_APP_HOSTS.some((h) => host === h || host.endsWith('.' + h));
+  } catch { return false; }
+};
+
+const needsRoom = (url) => {
+  try {
+    const u = new URL(url);
+    return u.hostname === 'claude.ai' && /^\/(settings|upgrade)(\/|$)/.test(u.pathname);
   } catch { return false; }
 };
 
@@ -445,6 +454,7 @@ function endUserMove() {
   clearTimeout(moveTimer);
   if (!userMoving) return;
   userMoving = false;
+  if (big) { samples = []; return; } // the big window is a normal window: no flinging or docking
   const v = releaseVelocity();
   samples = [];
   if (v && Math.hypot(v.x, v.y) >= FLING_MIN) fling(v);
@@ -454,7 +464,7 @@ function endUserMove() {
 // ---------- fling physics ----------
 
 function recordSample() {
-  if (collapsed || animating || flingTimer || Date.now() < quietUntil) return;
+  if (big || collapsed || animating || flingTimer || Date.now() < quietUntil) return;
   const b = win.getBounds();
   const now = performance.now();
   const last = samples[samples.length - 1];
@@ -553,6 +563,45 @@ function setupUpdates() {
   setInterval(check, UPDATE_CHECK_EVERY);
 }
 
+// ---------- grow into the normal, full-size Claude and back ----------
+function animateBounds(from, to, done) {
+  tween(GROW_MS, easeInOut, (k) => win.setBounds({
+    x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k),
+    width: lerp(from.width, to.width, k), height: lerp(from.height, to.height, k),
+  }), () => { win.setBounds(to); layout(); if (done) done(); });
+}
+
+function setBig(on) {
+  if (animating || !!big === on) return;
+  if (flingTimer) stopFling();
+  if (on) {
+    if (collapsed) { // bring it back out of the edge first, at its normal spot
+      hideTab();
+      collapsed = false;
+      win.setBounds(fullBounds);
+    }
+    if (win.isMinimized()) win.restore();
+    win.show();
+    const from = win.getBounds();
+    big = { bounds: from, dock, pinned };
+    dock = null; // no tucking away while big
+    setPinned(false); // a normal window while big (📌 still works)
+    const a = screen.getDisplayMatching(from).workArea;
+    bar.webContents.send('big', true);
+    animateBounds(from, a, () => { win.focus(); chat.webContents.focus(); });
+  } else {
+    const back = big;
+    big = null;
+    bar.webContents.send('big', false);
+    animateBounds(win.getBounds(), back.bounds, () => {
+      setPinned(back.pinned);
+      dock = back.dock;
+      outsideSince = 0;
+      if (dock) checkDock();
+    });
+  }
+}
+
 // ---------- show / hide ----------
 function showWidget() {
   if (collapsed) { expand(true); return; }
@@ -609,6 +658,9 @@ function createWindow() {
     shell.openExternal(url);
     return { action: 'deny' };
   });
+  // Pages that need the room of the full Claude (like settings) grow it automatically.
+  chat.webContents.on('did-navigate-in-page', (_e, url) => { if (needsRoom(url)) setBig(true); });
+  chat.webContents.on('did-navigate', (_e, url) => { if (needsRoom(url)) setBig(true); });
   chat.webContents.on('will-navigate', (event, url) => {
     if (!isInApp(url)) { event.preventDefault(); shell.openExternal(url); }
   });
@@ -639,7 +691,8 @@ function createWindow() {
 // ---------- buttons in the bar ----------
 ipcMain.on('bar', (_event, cmd) => {
   switch (cmd) {
-    case 'pin': setPinned(!pinned); break;
+    case 'pin': setPinned(!pinned); if (big) big.pinned = pinned; break;
+    case 'big': setBig(!big); break;
     case 'new': chat.webContents.loadURL(HOME_URL); break;
     case 'back': if (chat.webContents.navigationHistory.canGoBack()) chat.webContents.navigationHistory.goBack(); break;
     case 'reload': chat.webContents.reload(); break;

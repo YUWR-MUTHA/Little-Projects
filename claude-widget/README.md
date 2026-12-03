@@ -13,10 +13,12 @@ so you don't need a whole browser tab open.
   If it glides into an edge it docks there; flung hard enough, it slams in and hides straight away.
   Diagonal flings scrape along an edge into the corner.
   Grab it mid-glide to catch it. Animations are synced to your monitor's refresh rate.
+- **Full Claude when you need it:** the ⤢ button grows the widget into a full-size Claude window
+  (same chat); ⤡ shrinks it back to where it was. Pages that need the room, like Settings, grow it automatically.
 - Remembers where you put it and keeps you signed in.
 - Uses your normal Claude account, so it needs no API key and costs nothing extra.
 
-Buttons: ← back · + new chat · ↻ reload · 📌 keep on top · – minimize · × quit
+Buttons: ← back · + new chat · ↻ reload · ⤢ full size · 📌 keep on top · – minimize · × quit
 
 ## Install
 
