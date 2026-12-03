@@ -17,7 +17,7 @@
     "productName": "Claude Widget",
     "files": ["main.js", "bar.html", "bar-preload.js"],
     "mac": { "target": "dmg", "category": "public.app-category.productivity" },
-    "win": { "target": "nsis" },
+    "win": { "target": "nsis", "signAndEditExecutable": false },
     "linux": { "target": "AppImage" }
   }
 }
