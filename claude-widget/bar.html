@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; user-select: none; }
+  body {
+    display: flex; align-items: center; gap: 2px; padding: 0 6px;
+    background: #1f1e1d; color: #c2c0b6; border-bottom: 1px solid #3a3936;
+    font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-app-region: drag; /* drag the whole bar to move the window */
+    cursor: grab;
+  }
+  .title { flex: 1; display: flex; align-items: center; gap: 6px; padding-left: 4px; font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #d97757; }
+  button {
+    -webkit-app-region: no-drag;
+    width: 26px; height: 24px; border: 0; border-radius: 5px;
+    background: transparent; color: inherit; font-size: 14px; line-height: 1; cursor: pointer;
+  }
+  button:hover { background: #3a3936; color: #fff; }
+  button.on { color: #d97757; }
+  #close:hover { background: #c4402f; color: #fff; }
+</style>
+</head>
+<body>
+  <div class="title"><span class="dot"></span>Claude</div>
+  <button id="back"   title="Back">&#8592;</button>
+  <button id="new"    title="New chat">+</button>
+  <button id="reload" title="Reload">&#8635;</button>
+  <button id="pin"    title="Keep on top">&#128204;</button>
+  <button id="hide"   title="Minimize">&#8211;</button>
+  <button id="close"  title="Quit">&#215;</button>
+<script>
+  for (const id of ['back', 'new', 'reload', 'pin', 'hide', 'close']) {
+    document.getElementById(id).addEventListener('click', () => window.widget.send(id));
+  }
+  window.widget.onPinned((on) => {
+    const pin = document.getElementById('pin');
+    pin.classList.toggle('on', on);
+    pin.title = on ? 'Keep on top: on (click to turn off)' : 'Keep on top: off (click to turn on)';
+  });
+</script>
+</body>
+</html>

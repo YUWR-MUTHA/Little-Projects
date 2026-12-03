@@ -1,0 +1,23 @@
+{
+  "name": "claude-widget",
+  "productName": "Claude Widget",
+  "version": "1.0.0",
+  "description": "A small floating, draggable, always-on-top window for claude.ai",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "local.claude-widget",
+    "productName": "Claude Widget",
+    "files": ["main.js", "bar.html", "bar-preload.js"],
+    "mac": { "target": "dmg", "category": "public.app-category.productivity" },
+    "win": { "target": "nsis" },
+    "linux": { "target": "AppImage" }
+  }
+}
