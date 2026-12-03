@@ -1,6 +1,7 @@
 const {
   app, BaseWindow, WebContentsView, View, globalShortcut, ipcMain, shell, session, screen,
 } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 
@@ -17,6 +18,7 @@ const PEEK = 6;           // thickness of the strip left showing on an edge
 const CORNER = 18;        // size of the square left showing in a corner
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
 const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
+const UPDATE_CHECK_EVERY = 60 * 60 * 1000; // check for a new version hourly
 const ACCENT = '#d97757';
 const DARK = '#262624';
 
@@ -238,6 +240,23 @@ function endUserMove() {
   checkDock();
 }
 
+// ---------- automatic updates (from GitHub releases) ----------
+let updateReady = false;
+
+function setupUpdates() {
+  if (!app.isPackaged) return; // only the installed app updates itself
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('update-downloaded', () => {
+    updateReady = true;
+    bar.webContents.send('update-ready');
+  });
+  autoUpdater.on('error', () => { /* offline etc. - try again next time */ });
+  const check = () => autoUpdater.checkForUpdates().catch(() => {});
+  check();
+  setInterval(check, UPDATE_CHECK_EVERY);
+}
+
 // ---------- show / hide ----------
 function showWidget() {
   if (win.isMinimized()) win.restore();
@@ -274,7 +293,11 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'bar-preload.js') },
   });
   bar.webContents.loadFile(path.join(__dirname, 'bar.html'));
-  bar.webContents.on('did-finish-load', () => bar.webContents.send('pinned', pinned));
+  bar.webContents.on('did-finish-load', () => {
+    bar.webContents.send('pinned', pinned);
+    bar.webContents.send('version', app.getVersion());
+    if (updateReady) bar.webContents.send('update-ready');
+  });
 
   // Main area: claude.ai, with a persistent session so you stay signed in.
   const ses = session.fromPartition('persist:claude');
@@ -324,6 +347,7 @@ ipcMain.on('bar', (_event, cmd) => {
     case 'reload': chat.webContents.reload(); break;
     case 'hide': win.minimize(); break;
     case 'close': win.close(); break;
+    case 'update': if (updateReady) { saveState(); autoUpdater.quitAndInstall(true, true); } break;
   }
 });
 
@@ -337,6 +361,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     createWindow();
     globalShortcut.register(HOTKEY, toggleWidget);
+    setupUpdates();
   });
 
   app.on('activate', () => win && showWidget());

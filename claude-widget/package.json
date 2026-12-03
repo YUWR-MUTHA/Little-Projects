@@ -1,12 +1,15 @@
 {
   "name": "claude-widget",
   "productName": "Claude Widget",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A small floating, draggable, always-on-top window for claude.ai",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   },
   "devDependencies": {
     "electron": "45.6.0",
@@ -16,8 +19,15 @@
     "appId": "local.claude-widget",
     "productName": "Claude Widget",
     "files": ["main.js", "bar.html", "bar-preload.js"],
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/YUWR-MUTHA/Little-Projects/releases/download/claude-widget"
+      }
+    ],
     "mac": { "target": "dmg", "category": "public.app-category.productivity" },
     "win": { "target": "nsis", "signAndEditExecutable": false },
+    "nsis": { "artifactName": "Claude-Widget-Setup-${version}.${ext}" },
     "linux": { "target": "AppImage" }
   }
 }

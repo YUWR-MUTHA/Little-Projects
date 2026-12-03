@@ -21,11 +21,17 @@
   }
   button:hover { background: #3a3936; color: #fff; }
   button.on { color: #d97757; }
+  #update {
+    display: none; width: auto; padding: 0 8px; margin-right: 4px;
+    background: #d97757; color: #fff; font-size: 12px; font-weight: 600;
+  }
+  #update:hover { background: #e58a6c; }
   #close:hover { background: #c4402f; color: #fff; }
 </style>
 </head>
 <body>
   <div class="title"><span class="dot"></span>Claude</div>
+  <button id="update" title="A new version is ready. Click to restart and update.">Update</button>
   <button id="back"   title="Back">&#8592;</button>
   <button id="new"    title="New chat">+</button>
   <button id="reload" title="Reload">&#8635;</button>
@@ -33,7 +39,7 @@
   <button id="hide"   title="Minimize">&#8211;</button>
   <button id="close"  title="Quit">&#215;</button>
 <script>
-  for (const id of ['back', 'new', 'reload', 'pin', 'hide', 'close']) {
+  for (const id of ['update', 'back', 'new', 'reload', 'pin', 'hide', 'close']) {
     document.getElementById(id).addEventListener('click', () => window.widget.send(id));
   }
   window.widget.onPinned((on) => {
@@ -41,6 +47,8 @@
     pin.classList.toggle('on', on);
     pin.title = on ? 'Keep on top: on (click to turn off)' : 'Keep on top: off (click to turn on)';
   });
+  window.widget.onUpdateReady(() => { document.getElementById('update').style.display = 'block'; });
+  window.widget.onVersion((v) => { document.querySelector('.title').title = 'Claude Widget v' + v; });
 </script>
 </body>
 </html>

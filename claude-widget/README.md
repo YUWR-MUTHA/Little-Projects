@@ -14,24 +14,37 @@ so you don't need a whole browser tab open.
 
 Buttons: ← back · + new chat · ↻ reload · 📌 keep on top · – minimize · × quit
 
-## Run it
+## Install
 
-You need [Node.js](https://nodejs.org) (the LTS version) installed. Then, in a terminal:
+Download **Claude-Widget-Setup-x.y.z.exe** from the
+[Claude Widget release](https://github.com/YUWR-MUTHA/Little-Projects/releases/tag/claude-widget)
+and run it. (It isn't signed, so Windows may say "Windows protected your PC": click
+More info, then Run anyway.)
+
+## Updates
+
+The installed widget checks for a new version every hour and downloads it in the background.
+When one is ready, an orange **Update** button appears in the bar. Click it to restart into the
+new version, or just keep going and it installs the next time you quit.
+
+To publish a new version: bump `version` in `package.json`, commit, then push a tag:
 
 ```bash
-git clone https://github.com/YUWR-MUTHA/Little-Projects.git
+git tag claude-widget-v1.2.3 && git push origin claude-widget-v1.2.3
 ```
 
-```bash
-cd Little-Projects/claude-widget
-```
+GitHub Actions (`.github/workflows/claude-widget-release.yml`) builds the installer and
+uploads it to the release. Updates need this repository to be public.
+
+## Run from source (for development)
+
+You need [Node.js](https://nodejs.org) (LTS). In this folder:
 
 ```bash
 npm install
 ```
 
-Newer versions of npm don't let Electron finish setting itself up until you approve it.
-If `npm install` printed an `install-scripts` warning about `electron`, run these two:
+On newer npm, if it warns about `electron` install scripts, also run:
 
 ```bash
 npm install-scripts approve electron
@@ -41,26 +54,9 @@ npm install-scripts approve electron
 node node_modules/electron/install.js
 ```
 
-Then start it:
-
 ```bash
 npm start
 ```
-
-After the first time, you only need `npm start` from the `claude-widget` folder.
-
-## Make it a double-click app (optional)
-
-```bash
-npx electron-builder --win
-```
-
-(On Mac use `--mac`.)
-
-This builds an installer in the `dist/` folder (`.dmg` on Mac, `.exe` on Windows).
-The app isn't signed, so the first time you open it:
-- **Mac:** right-click the app → Open → Open.
-- **Windows:** "Windows protected your PC" → More info → Run anyway.
 
 ## Signing in
 

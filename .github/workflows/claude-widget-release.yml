@@ -1,0 +1,56 @@
+# Builds the Claude Widget Windows installer and publishes it to the
+# "claude-widget" release. Installed widgets check that release and update themselves.
+#
+# To ship a new version: bump "version" in claude-widget/package.json, commit, then
+#   git tag claude-widget-v<version> && git push origin claude-widget-v<version>
+
+name: Release Claude Widget
+
+on:
+  push:
+    tags: ['claude-widget-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: claude-widget
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: claude-widget
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: claude-widget/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build installer
+        run: npx electron-builder --win --publish never
+
+      - name: Publish to the claude-widget release
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" \
+            --title "Claude Widget" --latest=false \
+            --notes "Download **Claude-Widget-Setup-<version>.exe** below to install. Installed widgets update themselves from here."
+          cd dist
+          # Installer first, then latest.yml, so widgets never see a version before its file exists.
+          gh release upload "$RELEASE_TAG" "Claude-Widget-Setup-$VERSION.exe" "Claude-Widget-Setup-$VERSION.exe.blockmap" --clobber
+          gh release upload "$RELEASE_TAG" latest.yml --clobber
+          # Remove older installers (keep blockmaps; they're small and speed up updates).
+          gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' \
+            | grep '\.exe$' | grep -v -- "-$VERSION\.exe$" \
+            | while read -r old; do gh release delete-asset "$RELEASE_TAG" "$old" -y; done
+          echo "Published Claude Widget $VERSION"
