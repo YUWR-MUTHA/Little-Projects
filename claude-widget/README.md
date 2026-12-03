@@ -11,7 +11,8 @@ so you don't need a whole browser tab open.
   If you clicked into it, it stays open until you click somewhere else. Drag it away from the edge to undock.
 - **Fling it:** let go of the bar while the mouse is still moving and it keeps gliding.
   If it glides into an edge it docks there; flung hard enough, it slams in and hides straight away.
-  Grab it mid-glide to catch it.
+  Diagonal flings scrape along an edge into the corner, where it bounces with an orange flash.
+  Grab it mid-glide to catch it. Animations are synced to your monitor's refresh rate.
 - Remembers where you put it and keeps you signed in.
 - Uses your normal Claude account, so it needs no API key and costs nothing extra.
 

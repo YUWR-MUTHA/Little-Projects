@@ -23,11 +23,12 @@ const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slide
 const FLING_MIN = 0.6;    // px/ms release speed needed to start a fling (~600 px/s)
 const FLING_HARD = 2.0;   // px/ms speed on hitting an edge that tucks it straight away
 const FRICTION = 0.0045;  // how quickly a fling slows down (higher = stops sooner)
+const WALL_FRICTION = 4;  // extra drag while scraping along a screen edge
 const UPDATE_CHECK_EVERY = 60 * 60 * 1000; // check for a new version hourly
 const ACCENT = '#d97757';
 const DARK = '#262624';
 
-let win, bar, chat, handle;
+let win, bar, chat, handle, flash, ticker;
 let pinned = true;
 
 let dock = null;          // { h: 'left'|'right'|null, v: 'top'|'bottom'|null }
@@ -77,6 +78,7 @@ function layout() {
     handle.setBounds({ x: 0, y: 0, width: w, height: h });
     return;
   }
+  flash.setBounds({ x: 0, y: 0, width: w, height: h });
   bar.setBounds({ x: 0, y: 0, width: w, height: BAR_HEIGHT });
   chat.setBounds({ x: 0, y: BAR_HEIGHT, width: w, height: Math.max(0, h - BAR_HEIGHT) });
 }
@@ -92,6 +94,43 @@ function setPinned(value) {
   if (process.platform === 'darwin') win.setVisibleOnAllWorkspaces(pinned, { visibleOnFullScreen: true });
   bar.webContents.send('pinned', pinned);
 }
+
+// ---------- smooth animation frames ----------
+// Animations run once per screen refresh, timed by the hidden ticker view
+// (see ticker-preload.js). A plain timer is only a backup in case it stalls.
+const frameSubs = new Set();
+let lastFrameAt = 0;
+let backupTimer = null;
+
+function runFrames(now) {
+  for (const cb of [...frameSubs]) cb(now);
+}
+
+// Calls cb(now) every frame until the returned stop() is called.
+function onEveryFrame(cb) {
+  frameSubs.add(cb);
+  if (frameSubs.size === 1) {
+    ticker.webContents.send('frames', true);
+    backupTimer = setInterval(() => {
+      const now = performance.now();
+      if (now - lastFrameAt > 50) runFrames(now);
+    }, 16);
+  }
+  return () => {
+    if (!frameSubs.delete(cb) || frameSubs.size) return;
+    ticker.webContents.send('frames', false);
+    clearInterval(backupTimer);
+  };
+}
+
+ipcMain.on('frame', (event) => {
+  if (!ticker || event.sender !== ticker.webContents) return;
+  lastFrameAt = performance.now();
+  runFrames(lastFrameAt);
+});
+
+// '#d97757' + opacity 0..1 -> '#AARRGGBB'
+const withAlpha = (hex, a) => '#' + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0') + hex.slice(1);
 
 // ---------- edge docking ----------
 
@@ -156,25 +195,24 @@ function stripBounds() {
   return { x: f.x, y: v === 'top' ? a.y : a.y + a.height - PEEK, width: f.width, height: PEEK };
 }
 
-function animate(from, to, done) {
+function animate(from, to, done, duration = 180) {
   animating = true;
-  const steps = 8;
-  let i = 0;
-  const timer = setInterval(() => {
-    i += 1;
-    const k = 1 - Math.pow(1 - i / steps, 3); // ease-out
-    const lerp = (p, q) => Math.round(p + (q - p) * k);
+  const begin = performance.now();
+  const stop = onEveryFrame((now) => {
+    const p = Math.min(1, (now - begin) / duration);
+    const k = 1 - Math.pow(1 - p, 3); // ease-out
+    const lerp = (a, b) => Math.round(a + (b - a) * k);
     win.setBounds({
       x: lerp(from.x, to.x), y: lerp(from.y, to.y),
       width: Math.max(1, lerp(from.width, to.width)), height: Math.max(1, lerp(from.height, to.height)),
     });
-    if (i >= steps) {
-      clearInterval(timer);
+    if (p >= 1) {
+      stop();
       quietUntil = Date.now() + 400;
       animating = false;
       if (done) done();
     }
-  }, 14);
+  });
 }
 
 function collapse() {
@@ -255,7 +293,7 @@ function endUserMove() {
 function recordSample() {
   if (collapsed || animating || flingTimer || Date.now() < quietUntil) return;
   const b = win.getBounds();
-  const now = Date.now();
+  const now = performance.now();
   const last = samples[samples.length - 1];
   // A pause or a resize starts a fresh measurement.
   if (last && (now - last.t > 150 || last.w !== b.width || last.h !== b.height)) samples = [];
@@ -267,7 +305,7 @@ function recordSample() {
 function releaseVelocity() {
   if (samples.length < 2) return null;
   const last = samples[samples.length - 1];
-  if (Date.now() - last.t > 60) return null; // mouse had stopped before letting go
+  if (performance.now() - last.t > 60) return null; // mouse had stopped before letting go
   let ref = samples[samples.length - 2];
   for (const s of samples) {
     if (last.t - s.t <= 100) { ref = s; break; }
@@ -279,7 +317,7 @@ function releaseVelocity() {
 }
 
 function stopFling() {
-  clearInterval(flingTimer);
+  if (flingTimer) flingTimer();
   flingTimer = null;
 }
 
@@ -288,20 +326,22 @@ function fling(v) {
   dock = null;
   const { width, height } = win.getBounds();
   let { x, y } = win.getBounds();
-  let lastTick = Date.now();
+  let lastTick = performance.now();
+  let wallH = null;   // 'left' | 'right' while against that edge
+  let wallV = null;   // 'top' | 'bottom'
+  let hardest = 0;    // fastest edge impact so far (px/ms)
+  let lastImpact = 0;
   quietUntil = Infinity;
 
-  const finish = (slammed) => {
-    stopFling();
+  const settle = () => {
     quietUntil = Date.now() + 400;
     checkDock();
     if (!dock) return;
     win.blur(); // flung away: let it tuck in once the mouse isn't over it
-    if (slammed) collapse();
+    if (hardest >= FLING_HARD) collapse();
   };
 
-  flingTimer = setInterval(() => {
-    const now = Date.now();
+  flingTimer = onEveryFrame((now) => {
     const dt = Math.min(40, now - lastTick);
     lastTick = now;
     x += v.x * dt;
@@ -310,23 +350,55 @@ function fling(v) {
     const b = { x: Math.round(x), y: Math.round(y), width, height };
     const display = screen.getDisplayMatching(b);
     const a = display.workArea;
-    let slammed = false;
-    const hit = (speed) => { if (speed >= FLING_HARD) slammed = true; };
+    const hit = (speed) => { lastImpact = speed; hardest = Math.max(hardest, speed); };
 
     // Screen edges are walls (edges shared with another monitor are not).
-    if (x < a.x && !hasNeighbor('left', display, b)) { x = a.x; hit(Math.abs(v.x)); v.x = 0; }
-    if (x + width > a.x + a.width && !hasNeighbor('right', display, b)) { x = a.x + a.width - width; hit(Math.abs(v.x)); v.x = 0; }
-    if (y < a.y && !hasNeighbor('top', display, b)) { y = a.y; hit(Math.abs(v.y)); v.y = 0; }
-    if (y + height > a.y + a.height && !hasNeighbor('bottom', display, b)) { y = a.y + a.height - height; hit(Math.abs(v.y)); v.y = 0; }
+    if (x < a.x && !hasNeighbor('left', display, b)) { x = a.x; hit(Math.abs(v.x)); v.x = 0; wallH = 'left'; }
+    if (x + width > a.x + a.width && !hasNeighbor('right', display, b)) { x = a.x + a.width - width; hit(Math.abs(v.x)); v.x = 0; wallH = 'right'; }
+    if (y < a.y && !hasNeighbor('top', display, b)) { y = a.y; hit(Math.abs(v.y)); v.y = 0; wallV = 'top'; }
+    if (y + height > a.y + a.height && !hasNeighbor('bottom', display, b)) { y = a.y + a.height - height; hit(Math.abs(v.y)); v.y = 0; wallV = 'bottom'; }
 
-    const slow = Math.exp(-FRICTION * dt);
+    win.setPosition(Math.round(x), Math.round(y));
+
+    if (wallH && wallV) { // reached a corner
+      stopFling();
+      cornerBounce(wallH, wallV, lastImpact, settle);
+      return;
+    }
+
+    // Slow down; scraping along an edge slows it much faster.
+    const slow = Math.exp(-FRICTION * (wallH || wallV ? WALL_FRICTION : 1) * dt);
     v.x *= slow;
     v.y *= slow;
-    win.setBounds({ x: Math.round(x), y: Math.round(y), width, height });
+    if (Math.hypot(v.x, v.y) < 0.05) { stopFling(); settle(); }
+  });
+}
 
-    if (slammed) finish(true);
-    else if (Math.hypot(v.x, v.y) < 0.05) finish(false);
-  }, 16);
+// Hitting a corner: bounce off it a few times (each smaller) with an orange flash.
+function cornerBounce(h, vEdge, speed, done) {
+  animating = true;
+  const [x0, y0] = win.getPosition();
+  const dx = h === 'left' ? 1 : -1;  // away from the corner
+  const dy = vEdge === 'top' ? 1 : -1;
+  const height = Math.min(45, 10 + speed * 14);
+  const begin = performance.now();
+  flash.setBackgroundColor(withAlpha(ACCENT, 0.45));
+  flash.setVisible(true);
+
+  const stop = onEveryFrame((now) => {
+    const t = now - begin;
+    const d = height * Math.exp(-t / 140) * Math.abs(Math.sin((Math.PI * t) / 130));
+    win.setPosition(Math.round(x0 + dx * d), Math.round(y0 + dy * d));
+    flash.setBackgroundColor(withAlpha(ACCENT, 0.45 * (1 - t / 300)));
+    if (t >= 300) flash.setVisible(false);
+    if (t >= 650) {
+      stop();
+      win.setPosition(x0, y0);
+      flash.setVisible(false);
+      animating = false;
+      done();
+    }
+  });
 }
 
 // ---------- automatic updates (from GitHub releases) ----------
@@ -406,13 +478,27 @@ function createWindow() {
     if (!isInApp(url)) { event.preventDefault(); shell.openExternal(url); }
   });
 
+  // Invisible 1x1 view that times animations to the screen's refresh rate.
+  ticker = new WebContentsView({
+    webPreferences: { preload: path.join(__dirname, 'ticker-preload.js'), backgroundThrottling: false },
+  });
+  ticker.webContents.loadURL('data:text/html,<title>ticker</title>');
+  ticker.webContents.on('did-finish-load', () => ticker.webContents.send('frames', frameSubs.size > 0));
+
+  // Orange flash shown when it hits a corner.
+  flash = new View();
+  flash.setVisible(false);
+
   // The coloured strip shown when tucked into an edge.
   handle = new View();
   handle.setBackgroundColor(ACCENT);
   handle.setVisible(false);
 
+  win.contentView.addChildView(ticker); // bottom-most, hidden under the others
+  ticker.setBounds({ x: 0, y: 0, width: 1, height: 1 });
   win.contentView.addChildView(bar);
   win.contentView.addChildView(chat);
+  win.contentView.addChildView(flash);
   win.contentView.addChildView(handle);
   layout();
   setPinned(pinned);
