@@ -27,12 +27,7 @@ The installed widget checks for a new version every hour and downloads it in the
 When one is ready, an orange **Update** button appears in the bar. Click it to restart into the
 new version, or just keep going and it installs the next time you quit.
 
-To publish a new version: bump `version` in `package.json`, commit, then push a tag:
-
-```bash
-git tag claude-widget-v1.2.3 && git push origin claude-widget-v1.2.3
-```
-
+To publish a new version: bump `version` in `package.json` and push to `main`.
 GitHub Actions (`.github/workflows/claude-widget-release.yml`) builds the installer and
 uploads it to the release. Updates need this repository to be public.
 

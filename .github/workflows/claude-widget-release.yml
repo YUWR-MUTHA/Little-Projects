@@ -1,14 +1,15 @@
 # Builds the Claude Widget Windows installer and publishes it to the
 # "claude-widget" release. Installed widgets check that release and update themselves.
 #
-# To ship a new version: bump "version" in claude-widget/package.json, commit, then
-#   git tag claude-widget-v<version> && git push origin claude-widget-v<version>
+# To ship a new version: bump "version" in claude-widget/package.json and push to main.
+# (Pushes that don't change the version are skipped.)
 
 name: Release Claude Widget
 
 on:
   push:
-    tags: ['claude-widget-v*']
+    branches: [main]
+    paths: ['claude-widget/**', '.github/workflows/claude-widget-release.yml']
   workflow_dispatch:
 
 permissions:
@@ -27,19 +28,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Skip if this version is already published
+        id: check
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' 2>/dev/null \
+               | grep -qx "Claude-Widget-Setup-$VERSION.exe"; then
+            echo "Version $VERSION is already published; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@v4
+        if: steps.check.outputs.skip != 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: claude-widget/package-lock.json
 
       - name: Install dependencies
+        if: steps.check.outputs.skip != 'true'
         run: npm ci
 
       - name: Build installer
+        if: steps.check.outputs.skip != 'true'
         run: npx electron-builder --win --publish never
 
       - name: Publish to the claude-widget release
+        if: steps.check.outputs.skip != 'true'
         run: |
           VERSION=$(node -p "require('./package.json').version")
           gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" \
