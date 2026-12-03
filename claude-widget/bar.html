@@ -13,6 +13,7 @@
     cursor: grab;
   }
   .title { flex: 1; display: flex; align-items: center; gap: 6px; padding-left: 4px; font-weight: 600; }
+  .ver { font-weight: 400; font-size: 11px; color: #8a887f; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: #d97757; }
   button {
     -webkit-app-region: no-drag;
@@ -30,7 +31,7 @@
 </style>
 </head>
 <body>
-  <div class="title"><span class="dot"></span>Claude</div>
+  <div class="title"><span class="dot"></span>Claude <span class="ver" id="ver"></span></div>
   <button id="update" title="A new version is ready. Click to restart and update.">Update</button>
   <button id="back"   title="Back">&#8592;</button>
   <button id="new"    title="New chat">+</button>
@@ -48,7 +49,10 @@
     pin.title = on ? 'Keep on top: on (click to turn off)' : 'Keep on top: off (click to turn on)';
   });
   window.widget.onUpdateReady(() => { document.getElementById('update').style.display = 'block'; });
-  window.widget.onVersion((v) => { document.querySelector('.title').title = 'Claude Widget v' + v; });
+  window.widget.onVersion((v) => {
+    document.querySelector('.title').title = 'Claude Widget v' + v;
+    document.getElementById('ver').textContent = 'v' + v;
+  });
 </script>
 </body>
 </html>
