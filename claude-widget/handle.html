@@ -1,0 +1,63 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- The strip / corner bracket shown while the widget is tucked into a screen edge. -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    --base: #d97757; --hi: #f6ad8f; --lo: #a9492a;
+    --cx: 0%; --cy: 0%;
+    background: var(--base);
+    transition: filter 0.2s ease;
+  }
+  .grad, .shine { position: absolute; pointer-events: none; }
+  .grad { inset: 0; }
+
+  /* Strip on the left/right edge (vertical) */
+  body.v .grad { background: linear-gradient(to bottom, var(--lo), var(--base) 25%, var(--hi) 50%, var(--base) 75%, var(--lo)); }
+  body.v .shine {
+    left: 0; right: 0; top: 0; height: 30%;
+    background: linear-gradient(to bottom, transparent, rgba(255, 255, 255, 0.75), transparent);
+    animation: sweep-v 4s ease-in-out infinite;
+  }
+  @keyframes sweep-v { 0% { transform: translateY(-100%); } 50%, 100% { transform: translateY(340%); } }
+
+  /* Strip on the top/bottom edge (horizontal) */
+  body.h .grad { background: linear-gradient(to right, var(--lo), var(--base) 25%, var(--hi) 50%, var(--base) 75%, var(--lo)); }
+  body.h .shine {
+    top: 0; bottom: 0; left: 0; width: 30%;
+    background: linear-gradient(to right, transparent, rgba(255, 255, 255, 0.75), transparent);
+    animation: sweep-h 4s ease-in-out infinite;
+  }
+  @keyframes sweep-h { 0% { transform: translateX(-100%); } 50%, 100% { transform: translateX(340%); } }
+
+  /* Corner bracket: glows outward from the corner and gently pulses */
+  body.corner .grad { background: radial-gradient(circle at var(--cx) var(--cy), var(--hi), var(--base) 45%, var(--lo) 100%); }
+  body.corner .shine {
+    inset: 0;
+    background: radial-gradient(circle at var(--cx) var(--cy), rgba(255, 255, 255, 0.85), transparent 65%);
+    animation: pulse 2.6s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 0.1; } 50% { opacity: 0.75; } }
+
+  /* Mouse is over it */
+  body.hover { filter: brightness(1.3) saturate(1.15); }
+  body.hover .shine { animation-duration: 1.1s; }
+</style>
+</head>
+<body class="v">
+  <div class="grad"></div>
+  <div class="shine"></div>
+<script>
+  function setMode(mode, cx, cy) {
+    document.body.className = mode;
+    document.body.style.setProperty('--cx', cx);
+    document.body.style.setProperty('--cy', cy);
+  }
+  function setHover(on) {
+    document.body.classList.toggle('hover', on);
+  }
+</script>
+</body>
+</html>

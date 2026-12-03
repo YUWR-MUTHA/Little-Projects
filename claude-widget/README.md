@@ -6,12 +6,12 @@ so you don't need a whole browser tab open.
 - **Drag** the top bar to move it; drag any edge to resize.
 - **Stays on top** of other windows (toggle with the 📌 button).
 - **Ctrl+Shift+Space** (Windows/Linux) or **Cmd+Shift+Space** (Mac) shows/hides it from anywhere.
-- **Hides on screen edges:** drag it against any edge or corner and it tucks away into a
-  thin orange strip when your mouse leaves. Point at the strip to slide it back out.
+- **Hides on screen edges:** drag it against any edge or corner and it slides off the screen
+  when your mouse leaves, leaving a glowing orange strip (or an L-shaped bracket in a corner). Point at the strip to slide it back out.
   If you clicked into it, it stays open until you click somewhere else. Drag it away from the edge to undock.
 - **Fling it:** let go of the bar while the mouse is still moving and it keeps gliding.
   If it glides into an edge it docks there; flung hard enough, it slams in and hides straight away.
-  Diagonal flings scrape along an edge into the corner, where it bounces with an orange flash.
+  Diagonal flings scrape along an edge into the corner.
   Grab it mid-glide to catch it. Animations are synced to your monitor's refresh rate.
 - Remembers where you put it and keeps you signed in.
 - Uses your normal Claude account, so it needs no API key and costs nothing extra.

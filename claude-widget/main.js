@@ -1,5 +1,5 @@
 const {
-  app, BaseWindow, WebContentsView, View, globalShortcut, ipcMain, shell, session, screen,
+  app, BaseWindow, WebContentsView, globalShortcut, ipcMain, shell, session, screen,
 } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
@@ -15,7 +15,15 @@ const IN_APP_HOSTS = ['claude.ai', 'anthropic.com', 'accounts.google.com', 'appl
 // Edge docking
 const SNAP = 30;          // px from a screen edge that counts as "docked"
 const PEEK = 6;           // thickness of the strip left showing on an edge
-const CORNER = 18;        // size of the square left showing in a corner
+// Corner tab: an L-shaped bracket hugging the corner (window shaping works on Windows/Linux;
+// macOS can't shape windows, so it gets a small square instead).
+const CAN_SHAPE = process.platform !== 'darwin';
+const CORNER_ARM = CAN_SHAPE ? 46 : 18; // length of each arm of the bracket
+const CORNER_THICK = PEEK;              // same thickness as the edge strips
+const SLIDE_OUT_MS = 280;  // sliding off the screen edge
+const SLIDE_IN_MS = 260;   // sliding back in
+const STRIP_GROW_MS = 200; // the strip growing out along the edge
+const QUIET_MS = 120;     // after we move the window ourselves, ignore its move events this long
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
 const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
 
@@ -28,7 +36,7 @@ const UPDATE_CHECK_EVERY = 60 * 60 * 1000; // check for a new version hourly
 const ACCENT = '#d97757';
 const DARK = '#262624';
 
-let win, bar, chat, handle, flash, ticker;
+let win, bar, chat, handle, ticker;
 let pinned = true;
 
 let dock = null;          // { h: 'left'|'right'|null, v: 'top'|'bottom'|null }
@@ -78,13 +86,12 @@ function layout() {
     handle.setBounds({ x: 0, y: 0, width: w, height: h });
     return;
   }
-  flash.setBounds({ x: 0, y: 0, width: w, height: h });
   bar.setBounds({ x: 0, y: 0, width: w, height: BAR_HEIGHT });
   chat.setBounds({ x: 0, y: BAR_HEIGHT, width: w, height: Math.max(0, h - BAR_HEIGHT) });
 }
 
 function setBoundsQuietly(b) {
-  quietUntil = Date.now() + 400;
+  quietUntil = Date.now() + QUIET_MS;
   win.setBounds(b);
 }
 
@@ -143,8 +150,6 @@ function reportFrameRate() {
   bar.webContents.send('fps', { fps: Math.round(fps * 10) / 10, backup: backupFrames });
 }
 
-// '#d97757' + opacity 0..1 -> '#AARRGGBB'
-const withAlpha = (hex, a) => '#' + Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0') + hex.slice(1);
 
 // ---------- edge docking ----------
 
@@ -197,10 +202,10 @@ function stripBounds() {
   const { h, v } = dock;
   if (h && v) {
     return {
-      x: h === 'left' ? a.x : a.x + a.width - CORNER,
-      y: v === 'top' ? a.y : a.y + a.height - CORNER,
-      width: CORNER,
-      height: CORNER,
+      x: h === 'left' ? a.x : a.x + a.width - CORNER_ARM,
+      y: v === 'top' ? a.y : a.y + a.height - CORNER_ARM,
+      width: CORNER_ARM,
+      height: CORNER_ARM,
     };
   }
   if (h) {
@@ -209,56 +214,159 @@ function stripBounds() {
   return { x: f.x, y: v === 'top' ? a.y : a.y + a.height - PEEK, width: f.width, height: PEEK };
 }
 
-function animate(from, to, done, duration = 180) {
+// Cut the tucked-away corner tab into an L that hugs the corner (arms of length `arm`).
+let shaped = false;
+function shapeCornerTab(arm = CORNER_ARM) {
+  if (!CAN_SHAPE || !dock || !dock.h || !dock.v) return;
+  shaped = true;
+  const A = CORNER_ARM;
+  const T = CORNER_THICK;
+  const left = dock.h === 'left';
+  const top = dock.v === 'top';
+  win.setShape([
+    { x: left ? 0 : A - T, y: top ? 0 : A - arm, width: T, height: arm }, // arm along the side edge
+    { x: left ? 0 : A - arm, y: top ? 0 : A - T, width: arm, height: T }, // arm along the top/bottom edge
+  ]);
+}
+
+// Back to a normal rectangle. (An empty list would make the window invisible on
+// some systems, so use one rectangle far bigger than any screen instead.)
+function unshape() {
+  if (!shaped) return;
+  shaped = false;
+  win.setShape([{ x: 0, y: 0, width: 20000, height: 20000 }]);
+}
+
+// Move the window, skipping no-op moves (some window systems stall on those).
+function moveTo(x, y) {
+  x = Math.round(x) || 0;
+  y = Math.round(y) || 0;
+  const [cx, cy] = win.getPosition();
+  if (cx !== x || cy !== y) win.setPosition(x, y);
+}
+
+const easeOut = (p) => 1 - Math.pow(1 - p, 3);
+const easeInOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+// (`|| 0` turns -0 into 0: Electron rejects -0 as a window coordinate.)
+const lerp = (a, b, k) => Math.round(a + (b - a) * k) || 0;
+
+// Runs step(k) every frame for `duration` ms, with k going 0 -> 1 along the easing curve.
+function tween(duration, ease, step, done) {
   animating = true;
+  quietUntil = Infinity;
   const begin = performance.now();
   const stop = onEveryFrame((now) => {
     const p = Math.min(1, (now - begin) / duration);
-    const k = 1 - Math.pow(1 - p, 3); // ease-out
-    const lerp = (a, b) => Math.round(a + (b - a) * k);
-    win.setBounds({
-      x: lerp(from.x, to.x), y: lerp(from.y, to.y),
-      width: Math.max(1, lerp(from.width, to.width)), height: Math.max(1, lerp(from.height, to.height)),
-    });
+    step(ease(p));
     if (p >= 1) {
       stop();
-      quietUntil = Date.now() + 400;
+      quietUntil = Date.now() + QUIET_MS;
       animating = false;
       if (done) done();
     }
   });
 }
 
+// Full-size position just past the docked edge(s), completely off screen.
+function offscreenBounds() {
+  const f = fullBounds;
+  const d = screen.getDisplayMatching(f).bounds;
+  const o = { ...f };
+  if (dock.h === 'left') o.x = d.x - f.width - 4;
+  if (dock.h === 'right') o.x = d.x + d.width + 4;
+  if (dock.v === 'top') o.y = d.y - f.height - 4;
+  if (dock.v === 'bottom') o.y = d.y + d.height + 4;
+  return o;
+}
+
+// Style the edge strip for where it is.
+let handleHover = false;
+function setHandleMode() {
+  const { h, v } = dock;
+  const mode = h && v ? 'corner' : h ? 'v' : 'h';
+  const cx = h === 'right' ? '100%' : '0%';
+  const cy = v === 'bottom' ? '100%' : '0%';
+  handle.webContents.executeJavaScript(`setMode('${mode}', '${cx}', '${cy}')`).catch(() => {});
+}
+function setHandleHover(on) {
+  if (on === handleHover) return;
+  handleHover = on;
+  handle.webContents.executeJavaScript(`setHover(${on})`).catch(() => {});
+}
+
+// Tuck away: slide the whole window off the edge like a drawer, then grow the strip.
+// Is the window really sitting against the edge(s) it thinks it's docked to?
+function stillDocked() {
+  const b = win.getBounds();
+  const a = screen.getDisplayMatching(b).workArea;
+  const near = (p, q) => Math.abs(p - q) <= 2;
+  if (dock.h === 'left' && !near(b.x, a.x)) return false;
+  if (dock.h === 'right' && !near(b.x + b.width, a.x + a.width)) return false;
+  if (dock.v === 'top' && !near(b.y, a.y)) return false;
+  if (dock.v === 'bottom' && !near(b.y + b.height, a.y + a.height)) return false;
+  return true;
+}
+
 function collapse() {
   if (collapsed || animating || !dock) return;
+  if (!stillDocked()) { checkDock(); return; } // it was moved; re-check before hiding
   fullBounds = win.getBounds();
-  collapsed = true;
   overStripSince = 0;
-  bar.setVisible(false);
-  chat.setVisible(false);
-  handle.setBackgroundColor(DARK);
-  handle.setVisible(true);
-  win.setMinimumSize(1, 1);
-  win.setResizable(false);
-  layout();
-  animate(fullBounds, stripBounds(), () => {
-    handle.setBackgroundColor(ACCENT);
+  const from = fullBounds;
+  const to = offscreenBounds();
+  tween(SLIDE_OUT_MS, easeInOut, (k) => moveTo(lerp(from.x, to.x, k), lerp(from.y, to.y, k)), () => {
+    collapsed = true;
+    bar.setVisible(false);
+    chat.setVisible(false);
+    win.setMinimumSize(1, 1);
+    win.setResizable(false);
+    setHandleMode();
+    setHandleHover(false);
+    handle.setVisible(true);
+    revealStrip();
+  });
+}
+
+// The strip grows out from the middle of the edge (or the bracket's arms grow out of the corner).
+function revealStrip() {
+  const s = stripBounds();
+  if (dock.h && dock.v) {
+    win.setBounds(s);
+    layout();
+    if (CAN_SHAPE) tween(STRIP_GROW_MS, easeOut, (k) => shapeCornerTab(Math.max(CORNER_THICK, lerp(0, CORNER_ARM, k))));
+    return;
+  }
+  const vertical = !!dock.h;
+  tween(STRIP_GROW_MS, easeOut, (k) => {
+    if (vertical) {
+      const len = Math.max(2, lerp(0, s.height, k));
+      win.setBounds({ x: s.x, y: s.y + Math.round((s.height - len) / 2), width: s.width, height: len });
+    } else {
+      const len = Math.max(2, lerp(0, s.width, k));
+      win.setBounds({ x: s.x + Math.round((s.width - len) / 2), y: s.y, width: len, height: s.height });
+    }
     layout();
   });
 }
 
+// Come back: jump to just off screen at full size, then slide in.
 function expand(focus) {
   if (!collapsed || animating) return;
-  handle.setBackgroundColor(DARK);
-  animate(win.getBounds(), fullBounds, () => {
-    collapsed = false;
-    outsideSince = 0;
-    handle.setVisible(false);
-    bar.setVisible(true);
-    chat.setVisible(true);
-    win.setMinimumSize(...MIN_SIZE);
+  setHandleHover(false);
+  unshape();
+  handle.setVisible(false);
+  const from = offscreenBounds();
+  const to = fullBounds;
+  quietUntil = Infinity;
+  win.setMinimumSize(...MIN_SIZE);
+  win.setBounds(from);
+  collapsed = false;
+  bar.setVisible(true);
+  chat.setVisible(true);
+  layout();
+  tween(SLIDE_IN_MS, easeOut, (k) => moveTo(lerp(from.x, to.x, k), lerp(from.y, to.y, k)), () => {
     win.setResizable(true);
-    layout();
+    outsideSince = 0;
     if (focus) { win.focus(); chat.webContents.focus(); }
   });
 }
@@ -272,6 +380,7 @@ function pollMouse() {
   const now = Date.now();
 
   if (collapsed) {
+    setHandleHover(contains(near, p));
     if (!contains(near, p)) { overStripSince = 0; return; }
     if (!overStripSince) overStripSince = now;
     if (now - overStripSince >= SHOW_DELAY) expand(false);
@@ -344,11 +453,10 @@ function fling(v) {
   let wallH = null;   // 'left' | 'right' while against that edge
   let wallV = null;   // 'top' | 'bottom'
   let hardest = 0;    // fastest edge impact so far (px/ms)
-  let lastImpact = 0;
   quietUntil = Infinity;
 
   const settle = () => {
-    quietUntil = Date.now() + 400;
+    quietUntil = Date.now() + QUIET_MS;
     checkDock();
     if (!dock) return;
     win.blur(); // flung away: let it tuck in once the mouse isn't over it
@@ -361,10 +469,10 @@ function fling(v) {
     x += v.x * dt;
     y += v.y * dt;
 
-    const b = { x: Math.round(x), y: Math.round(y), width, height };
+    const b = { x: Math.round(x) || 0, y: Math.round(y) || 0, width, height };
     const display = screen.getDisplayMatching(b);
     const a = display.workArea;
-    const hit = (speed) => { lastImpact = speed; hardest = Math.max(hardest, speed); };
+    const hit = (speed) => { hardest = Math.max(hardest, speed); };
 
     // Screen edges are walls (edges shared with another monitor are not).
     if (x < a.x && !hasNeighbor('left', display, b)) { x = a.x; hit(Math.abs(v.x)); v.x = 0; wallH = 'left'; }
@@ -372,11 +480,11 @@ function fling(v) {
     if (y < a.y && !hasNeighbor('top', display, b)) { y = a.y; hit(Math.abs(v.y)); v.y = 0; wallV = 'top'; }
     if (y + height > a.y + a.height && !hasNeighbor('bottom', display, b)) { y = a.y + a.height - height; hit(Math.abs(v.y)); v.y = 0; wallV = 'bottom'; }
 
-    win.setPosition(Math.round(x), Math.round(y));
+    moveTo(Math.round(x), Math.round(y));
 
     if (wallH && wallV) { // reached a corner
       stopFling();
-      cornerBounce(wallH, wallV, lastImpact, settle);
+      settle();
       return;
     }
 
@@ -385,33 +493,6 @@ function fling(v) {
     v.x *= slow;
     v.y *= slow;
     if (Math.hypot(v.x, v.y) < 0.05) { stopFling(); settle(); }
-  });
-}
-
-// Hitting a corner: bounce off it a few times (each smaller) with an orange flash.
-function cornerBounce(h, vEdge, speed, done) {
-  animating = true;
-  const [x0, y0] = win.getPosition();
-  const dx = h === 'left' ? 1 : -1;  // away from the corner
-  const dy = vEdge === 'top' ? 1 : -1;
-  const height = Math.min(45, 10 + speed * 14);
-  const begin = performance.now();
-  flash.setBackgroundColor(withAlpha(ACCENT, 0.45));
-  flash.setVisible(true);
-
-  const stop = onEveryFrame((now) => {
-    const t = now - begin;
-    const d = height * Math.exp(-t / 140) * Math.abs(Math.sin((Math.PI * t) / 130));
-    win.setPosition(Math.round(x0 + dx * d), Math.round(y0 + dy * d));
-    flash.setBackgroundColor(withAlpha(ACCENT, 0.45 * (1 - t / 300)));
-    if (t >= 300) flash.setVisible(false);
-    if (t >= 650) {
-      stop();
-      win.setPosition(x0, y0);
-      flash.setVisible(false);
-      animating = false;
-      done();
-    }
   });
 }
 
@@ -499,20 +580,16 @@ function createWindow() {
   ticker.webContents.loadURL('data:text/html,<title>ticker</title>');
   ticker.webContents.on('did-finish-load', () => ticker.webContents.send('frames', frameSubs.size > 0));
 
-  // Orange flash shown when it hits a corner.
-  flash = new View();
-  flash.setVisible(false);
-
   // The coloured strip shown when tucked into an edge.
-  handle = new View();
+  handle = new WebContentsView();
   handle.setBackgroundColor(ACCENT);
+  handle.webContents.loadFile(path.join(__dirname, 'handle.html'));
   handle.setVisible(false);
 
   win.contentView.addChildView(ticker); // bottom-most, hidden under the others
   ticker.setBounds({ x: 0, y: 0, width: 1, height: 1 });
   win.contentView.addChildView(bar);
   win.contentView.addChildView(chat);
-  win.contentView.addChildView(flash);
   win.contentView.addChildView(handle);
   layout();
   setPinned(pinned);
@@ -543,6 +620,9 @@ ipcMain.on('bar', (_event, cmd) => {
 });
 
 // ---------- app lifecycle ----------
+// Never let an unexpected error freeze the widget behind Electron's error popup.
+process.on('uncaughtException', (err) => console.error('Claude Widget error:', err));
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
