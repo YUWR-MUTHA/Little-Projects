@@ -1,5 +1,5 @@
 const {
-  app, BaseWindow, WebContentsView, globalShortcut, ipcMain, shell, session, screen,
+  app, BaseWindow, BrowserWindow, WebContentsView, globalShortcut, ipcMain, shell, session, screen,
 } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
@@ -15,14 +15,10 @@ const IN_APP_HOSTS = ['claude.ai', 'anthropic.com', 'accounts.google.com', 'appl
 // Edge docking
 const SNAP = 30;          // px from a screen edge that counts as "docked"
 const PEEK = 6;           // thickness of the strip left showing on an edge
-// Corner tab: an L-shaped bracket hugging the corner (window shaping works on Windows/Linux;
-// macOS can't shape windows, so it gets a small square instead).
-const CAN_SHAPE = process.platform !== 'darwin';
-const CORNER_ARM = CAN_SHAPE ? 46 : 18; // length of each arm of the bracket
-const CORNER_THICK = PEEK;              // same thickness as the edge strips
-const SLIDE_OUT_MS = 280;  // sliding off the screen edge
-const SLIDE_IN_MS = 260;   // sliding back in
-const STRIP_GROW_MS = 200; // the strip growing out along the edge
+const CORNER_ARM = 46;    // length of each arm of the L-shaped corner tab
+const TAB_GLOW = 14;      // extra transparent room around the strip for its glow
+const SLIDE_OUT_MS = 280; // sliding off the screen edge
+const SLIDE_IN_MS = 260;  // sliding back in
 const QUIET_MS = 120;     // after we move the window ourselves, ignore its move events this long
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
 const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
@@ -36,7 +32,7 @@ const UPDATE_CHECK_EVERY = 60 * 60 * 1000; // check for a new version hourly
 const ACCENT = '#d97757';
 const DARK = '#262624';
 
-let win, bar, chat, handle, ticker;
+let win, bar, chat, tab, ticker; // tab = the transparent overlay that draws the edge strip
 let pinned = true;
 
 let dock = null;          // { h: 'left'|'right'|null, v: 'top'|'bottom'|null }
@@ -82,10 +78,6 @@ const contains = (r, p) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.
 
 function layout() {
   const [w, h] = win.getContentSize();
-  if (collapsed) {
-    handle.setBounds({ x: 0, y: 0, width: w, height: h });
-    return;
-  }
   bar.setBounds({ x: 0, y: 0, width: w, height: BAR_HEIGHT });
   chat.setBounds({ x: 0, y: BAR_HEIGHT, width: w, height: Math.max(0, h - BAR_HEIGHT) });
 }
@@ -195,7 +187,7 @@ function checkDock() {
   if (n.x !== b.x || n.y !== b.y) setBoundsQuietly(n);
 }
 
-// Where the little strip/square goes when tucked away.
+// The area of the strip/corner tab you point at to bring the widget back.
 function stripBounds() {
   const f = fullBounds;
   const a = screen.getDisplayMatching(f).workArea;
@@ -212,29 +204,6 @@ function stripBounds() {
     return { x: h === 'left' ? a.x : a.x + a.width - PEEK, y: f.y, width: PEEK, height: f.height };
   }
   return { x: f.x, y: v === 'top' ? a.y : a.y + a.height - PEEK, width: f.width, height: PEEK };
-}
-
-// Cut the tucked-away corner tab into an L that hugs the corner (arms of length `arm`).
-let shaped = false;
-function shapeCornerTab(arm = CORNER_ARM) {
-  if (!CAN_SHAPE || !dock || !dock.h || !dock.v) return;
-  shaped = true;
-  const A = CORNER_ARM;
-  const T = CORNER_THICK;
-  const left = dock.h === 'left';
-  const top = dock.v === 'top';
-  win.setShape([
-    { x: left ? 0 : A - T, y: top ? 0 : A - arm, width: T, height: arm }, // arm along the side edge
-    { x: left ? 0 : A - arm, y: top ? 0 : A - T, width: arm, height: T }, // arm along the top/bottom edge
-  ]);
-}
-
-// Back to a normal rectangle. (An empty list would make the window invisible on
-// some systems, so use one rectangle far bigger than any screen instead.)
-function unshape() {
-  if (!shaped) return;
-  shaped = false;
-  win.setShape([{ x: 0, y: 0, width: 20000, height: 20000 }]);
 }
 
 // Move the window, skipping no-op moves (some window systems stall on those).
@@ -279,19 +248,62 @@ function offscreenBounds() {
   return o;
 }
 
-// Style the edge strip for where it is.
-let handleHover = false;
-function setHandleMode() {
+// ---------- the edge strip (a separate, fully transparent, click-through overlay) ----------
+function createTab() {
+  tab = new BrowserWindow({
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    thickFrame: false,   // no Windows minimum size / resize border
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+  });
+  tab.setIgnoreMouseEvents(true); // never blocks clicks; hovering is detected by watching the mouse
+  tab.loadFile(path.join(__dirname, 'handle.html'));
+}
+
+// Where the overlay window goes: the strip plus transparent room for its glow.
+function tabBounds() {
+  const f = fullBounds;
+  const a = screen.getDisplayMatching(f).workArea;
+  const { h, v } = dock;
+  const T = PEEK + TAB_GLOW;
+  if (h && v) {
+    const S = CORNER_ARM + TAB_GLOW;
+    return { x: h === 'left' ? a.x : a.x + a.width - S, y: v === 'top' ? a.y : a.y + a.height - S, width: S, height: S };
+  }
+  if (h) return { x: h === 'left' ? a.x : a.x + a.width - T, y: f.y, width: T, height: f.height };
+  return { x: f.x, y: v === 'top' ? a.y : a.y + a.height - T, width: f.width, height: T };
+}
+
+const runInTab = (js) => (tab && !tab.isDestroyed() ? tab.webContents.executeJavaScript(js).catch(() => {}) : Promise.resolve());
+
+function showTab() {
   const { h, v } = dock;
   const mode = h && v ? 'corner' : h ? 'v' : 'h';
-  const cx = h === 'right' ? '100%' : '0%';
-  const cy = v === 'bottom' ? '100%' : '0%';
-  handle.webContents.executeJavaScript(`setMode('${mode}', '${cx}', '${cy}')`).catch(() => {});
+  tab.setBounds(tabBounds());
+  tab.setAlwaysOnTop(true, 'floating');
+  runInTab(`showStrip(${JSON.stringify({ mode, h, v, thick: PEEK, arm: CORNER_ARM })})`).then(() => tab.showInactive());
 }
-function setHandleHover(on) {
-  if (on === handleHover) return;
-  handleHover = on;
-  handle.webContents.executeJavaScript(`setHover(${on})`).catch(() => {});
+
+function hideTab() {
+  setTabHover(false);
+  if (tab && !tab.isDestroyed()) tab.hide();
+}
+
+let tabHover = false;
+function setTabHover(on) {
+  if (on === tabHover) return;
+  tabHover = on;
+  runInTab(`setHover(${on})`);
 }
 
 // Tuck away: slide the whole window off the edge like a drawer, then grow the strip.
@@ -316,56 +328,23 @@ function collapse() {
   const to = offscreenBounds();
   tween(SLIDE_OUT_MS, easeInOut, (k) => moveTo(lerp(from.x, to.x, k), lerp(from.y, to.y, k)), () => {
     collapsed = true;
-    bar.setVisible(false);
-    chat.setVisible(false);
-    win.setMinimumSize(1, 1);
-    win.setResizable(false);
-    setHandleMode();
-    setHandleHover(false);
-    handle.setVisible(true);
-    revealStrip();
+    win.hide();  // fully off screen now; hide it so nothing is left behind
+    showTab();
   });
 }
 
-// The strip grows out from the middle of the edge (or the bracket's arms grow out of the corner).
-function revealStrip() {
-  const s = stripBounds();
-  if (dock.h && dock.v) {
-    win.setBounds(s);
-    layout();
-    if (CAN_SHAPE) tween(STRIP_GROW_MS, easeOut, (k) => shapeCornerTab(Math.max(CORNER_THICK, lerp(0, CORNER_ARM, k))));
-    return;
-  }
-  const vertical = !!dock.h;
-  tween(STRIP_GROW_MS, easeOut, (k) => {
-    if (vertical) {
-      const len = Math.max(2, lerp(0, s.height, k));
-      win.setBounds({ x: s.x, y: s.y + Math.round((s.height - len) / 2), width: s.width, height: len });
-    } else {
-      const len = Math.max(2, lerp(0, s.width, k));
-      win.setBounds({ x: s.x + Math.round((s.width - len) / 2), y: s.y, width: len, height: s.height });
-    }
-    layout();
-  });
-}
-
-// Come back: jump to just off screen at full size, then slide in.
+// Come back: the window is waiting just off screen at full size; slide it in.
 function expand(focus) {
   if (!collapsed || animating) return;
-  setHandleHover(false);
-  unshape();
-  handle.setVisible(false);
+  hideTab();
   const from = offscreenBounds();
   const to = fullBounds;
   quietUntil = Infinity;
-  win.setMinimumSize(...MIN_SIZE);
   win.setBounds(from);
   collapsed = false;
-  bar.setVisible(true);
-  chat.setVisible(true);
-  layout();
+  win.showInactive();
+  if (pinned) win.setAlwaysOnTop(true, 'floating');
   tween(SLIDE_IN_MS, easeOut, (k) => moveTo(lerp(from.x, to.x, k), lerp(from.y, to.y, k)), () => {
-    win.setResizable(true);
     outsideSince = 0;
     if (focus) { win.focus(); chat.webContents.focus(); }
   });
@@ -373,19 +352,23 @@ function expand(focus) {
 
 // Watch the mouse: slide out when it rests on the strip, tuck away when it leaves.
 function pollMouse() {
-  if (!dock || animating || userMoving || flingTimer || !win.isVisible() || win.isMinimized()) return;
+  if (!dock || animating || userMoving || flingTimer) return;
   const p = screen.getCursorScreenPoint();
-  const b = win.getBounds();
-  const near = { x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4 };
   const now = Date.now();
 
   if (collapsed) {
-    setHandleHover(contains(near, p));
-    if (!contains(near, p)) { overStripSince = 0; return; }
+    const s = stripBounds();
+    const over = contains({ x: s.x - 2, y: s.y - 2, width: s.width + 4, height: s.height + 4 }, p);
+    setTabHover(over);
+    if (!over) { overStripSince = 0; return; }
     if (!overStripSince) overStripSince = now;
     if (now - overStripSince >= SHOW_DELAY) expand(false);
     return;
   }
+
+  if (!win.isVisible() || win.isMinimized()) return;
+  const b = win.getBounds();
+  const near = { x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4 };
 
   // Stay open while the mouse is over it, or while you're typing in it.
   if (contains(near, p) || win.isFocused()) { outsideSince = 0; return; }
@@ -515,9 +498,9 @@ function setupUpdates() {
 
 // ---------- show / hide ----------
 function showWidget() {
+  if (collapsed) { expand(true); return; }
   if (win.isMinimized()) win.restore();
   win.show();
-  if (collapsed) { expand(true); return; }
   win.focus();
   chat.webContents.focus();
 }
@@ -580,17 +563,10 @@ function createWindow() {
   ticker.webContents.loadURL('data:text/html,<title>ticker</title>');
   ticker.webContents.on('did-finish-load', () => ticker.webContents.send('frames', frameSubs.size > 0));
 
-  // The coloured strip shown when tucked into an edge.
-  handle = new WebContentsView();
-  handle.setBackgroundColor(ACCENT);
-  handle.webContents.loadFile(path.join(__dirname, 'handle.html'));
-  handle.setVisible(false);
-
   win.contentView.addChildView(ticker); // bottom-most, hidden under the others
   ticker.setBounds({ x: 0, y: 0, width: 1, height: 1 });
   win.contentView.addChildView(bar);
   win.contentView.addChildView(chat);
-  win.contentView.addChildView(handle);
   layout();
   setPinned(pinned);
 
@@ -601,6 +577,9 @@ function createWindow() {
   win.on('moved', endUserMove);     // Windows / macOS: fired when the drag ends
   win.on('resized', endUserMove);
   win.on('close', saveState);
+  win.on('closed', () => { if (tab && !tab.isDestroyed()) tab.destroy(); });
+
+  createTab();
 
   checkDock();
   setInterval(pollMouse, 100);
