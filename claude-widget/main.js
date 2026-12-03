@@ -5,6 +5,12 @@ const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 
+// Don't let Chromium pause screen refreshes for windows it thinks are covered or hidden:
+// the frame clock needs them every refresh while something is moving.
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+
 const BAR_HEIGHT = 32;
 const MIN_SIZE = [300, 250];
 const HOTKEY = 'CommandOrControl+Shift+Space';
@@ -246,6 +252,35 @@ function offscreenBounds() {
   if (dock.v === 'top') o.y = d.y - f.height - 4;
   if (dock.v === 'bottom') o.y = d.y + d.height + 4;
   return o;
+}
+
+// ---------- the frame clock ----------
+// An invisible 1x1 window that times animations to the screen's refresh rate.
+// It lives in its own always-visible window: Windows stops screen refreshes for a
+// window that is hidden or off screen, which the widget is while it slides in and out.
+function createTicker() {
+  ticker = new BrowserWindow({
+    show: false, frame: false, transparent: true, backgroundColor: '#00000000',
+    hasShadow: false, thickFrame: false, resizable: false, movable: false,
+    minimizable: false, maximizable: false, fullscreenable: false,
+    focusable: false, skipTaskbar: true, alwaysOnTop: true,
+    webPreferences: { preload: path.join(__dirname, 'ticker-preload.js'), backgroundThrottling: false },
+  });
+  ticker.setIgnoreMouseEvents(true);
+  ticker.setAlwaysOnTop(true, 'screen-saver');
+  ticker.webContents.loadURL('data:text/html,<title>ticker</title><body style="background:transparent">');
+  ticker.webContents.on('did-finish-load', () => ticker.webContents.send('frames', frameSubs.size > 0));
+  placeTicker();
+  ticker.showInactive();
+  screen.on('display-metrics-changed', placeTicker);
+  screen.on('display-removed', placeTicker);
+}
+
+// Keep it in the top-left corner of the main monitor (the one Windows syncs to).
+function placeTicker() {
+  if (!ticker || ticker.isDestroyed()) return;
+  const a = screen.getPrimaryDisplay().bounds;
+  ticker.setBounds({ x: a.x, y: a.y, width: 1, height: 1 });
 }
 
 // ---------- the edge strip (a separate, fully transparent, click-through overlay) ----------
@@ -578,15 +613,7 @@ function createWindow() {
     if (!isInApp(url)) { event.preventDefault(); shell.openExternal(url); }
   });
 
-  // Invisible 1x1 view that times animations to the screen's refresh rate.
-  ticker = new WebContentsView({
-    webPreferences: { preload: path.join(__dirname, 'ticker-preload.js'), backgroundThrottling: false },
-  });
-  ticker.webContents.loadURL('data:text/html,<title>ticker</title>');
-  ticker.webContents.on('did-finish-load', () => ticker.webContents.send('frames', frameSubs.size > 0));
-
-  win.contentView.addChildView(ticker); // bottom-most, hidden under the others
-  ticker.setBounds({ x: 0, y: 0, width: 1, height: 1 });
+  createTicker();
   win.contentView.addChildView(bar);
   win.contentView.addChildView(chat);
   layout();
@@ -599,7 +626,9 @@ function createWindow() {
   win.on('moved', endUserMove);     // Windows / macOS: fired when the drag ends
   win.on('resized', endUserMove);
   win.on('close', saveState);
-  win.on('closed', () => { if (tab && !tab.isDestroyed()) tab.destroy(); });
+  win.on('closed', () => {
+    for (const w of [tab, ticker]) if (w && !w.isDestroyed()) w.destroy();
+  });
 
   createTab();
 
