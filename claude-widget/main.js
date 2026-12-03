@@ -289,9 +289,31 @@ const runInTab = (js) => (tab && !tab.isDestroyed() ? tab.webContents.executeJav
 function showTab() {
   const { h, v } = dock;
   const mode = h && v ? 'corner' : h ? 'v' : 'h';
-  tab.setBounds(tabBounds());
+  placeTab();
   tab.setAlwaysOnTop(true, 'floating');
-  runInTab(`showStrip(${JSON.stringify({ mode, h, v, thick: PEEK, arm: CORNER_ARM })})`).then(() => tab.showInactive());
+  runInTab(`showStrip(${JSON.stringify({ mode, h, v, thick: PEEK, arm: CORNER_ARM })})`).then(() => {
+    tab.showInactive();
+    placeTab(); // check again once shown: Windows may only enforce its size limits then
+  });
+}
+
+// Put the strip window against the edge. Windows can refuse very thin windows and make
+// them bigger than asked; if that happens, shift it back so it still ends exactly at the
+// screen edge (otherwise the strip itself lands off screen and only its glow shows).
+function placeTab() {
+  const want = tabBounds();
+  tab.setBounds(want);
+  const got = tab.getBounds();
+  if (got.width === want.width && got.height === want.height && got.x === want.x && got.y === want.y) return;
+  const dw = got.width - want.width;
+  const dh = got.height - want.height;
+  let x = want.x;
+  let y = want.y;
+  if (dock.h === 'right') x = want.x - dw;
+  else if (!dock.h) x = want.x - Math.round(dw / 2);
+  if (dock.v === 'bottom') y = want.y - dh;
+  else if (!dock.v) y = want.y - Math.round(dh / 2);
+  tab.setPosition(x || 0, y || 0);
 }
 
 function hideTab() {
