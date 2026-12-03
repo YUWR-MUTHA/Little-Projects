@@ -19,12 +19,16 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int hh, uint f);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+  [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint p);
 }
 "@
 # (a StreamReader so reading commands doesn't block the loop)
 $in = New-Object System.IO.StreamReader([Console]::OpenStandardInput())
 $task = $in.ReadLineAsync()
+[void][W]::timeBeginPeriod(1)  # precise short sleeps
 $h = [IntPtr]::Zero
+$last = ''
+$lastAt = 0
 while ($true) {
   if ($h -eq [IntPtr]::Zero -or -not [W]::IsWindow($h)) {
     $p = Get-Process -Name claude | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -50,12 +54,19 @@ while ($true) {
     [void][W]::GetWindowRect($h, [ref]$r)
     if (-not [W]::IsWindowVisible($h)) { $s = 'hidden' } elseif ([W]::IsIconic($h)) { $s = 'min' } else { $s = 'shown' }
     $fg = [int]([W]::GetForegroundWindow() -eq $h)
-    [Console]::Out.WriteLine("win $s $fg $($r.L) $($r.T) $($r.Rt - $r.L) $($r.B - $r.T)")
+    $msg = "win $s $fg $($r.L) $($r.T) $($r.Rt - $r.L) $($r.B - $r.T)"
   } else {
-    [Console]::Out.WriteLine('none')
+    $msg = 'none'
   }
-  [Console]::Out.Flush()
-  Start-Sleep -Milliseconds 120
+  # Report right away when anything changes, and a few times a second regardless.
+  $now = [Environment]::TickCount
+  if ($msg -ne $last -or $now - $lastAt -ge 200) {
+    [Console]::Out.WriteLine($msg)
+    [Console]::Out.Flush()
+    $last = $msg
+    $lastAt = $now
+  }
+  [System.Threading.Thread]::Sleep(4)
 }
 `;
 

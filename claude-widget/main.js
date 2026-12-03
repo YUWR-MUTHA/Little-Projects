@@ -27,6 +27,7 @@ const TAB_GLOW = 14;      // extra transparent room around the strip for its glo
 const SLIDE_OUT_MS = 280; // sliding off the screen edge
 const SLIDE_IN_MS = 260;  // sliding back in
 const BACK_TAB = [118, 26]; // the "↩ Widget" tab shown over the Claude app
+const BACK_TAB_SETTLE = 120; // ms the app window must sit still before the tab comes back
 const QUIET_MS = 120;     // after we move the window ourselves, ignore its move events this long
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
 const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
@@ -602,8 +603,21 @@ function onClaudeApp({ state, front, rect }) {
     // restoring its own saved size while it starts up.
     if (!link.placedAt) link.placedAt = now;
     if (now - link.placedAt < 2500) link.helper.place(link.target);
-    link.lastRect = toDip(rect);
-    showBackTab(link.lastRect, front);
+    const r = toDip(rect);
+    const moved = link.lastRect && (r.x !== link.lastRect.x || r.y !== link.lastRect.y ||
+      r.width !== link.lastRect.width || r.height !== link.lastRect.height);
+    link.lastRect = r;
+    if (moved) {
+      // Being dragged or resized: tuck the tab away so it doesn't trail behind,
+      // and bring it back as soon as the window settles.
+      hideBackTab();
+      clearTimeout(link.settle);
+      link.settle = setTimeout(() => { if (appLink === link) showBackTab(link.lastRect, link.front); }, BACK_TAB_SETTLE);
+    } else if (!link.settle || now - link.movedAt > BACK_TAB_SETTLE) {
+      showBackTab(r, front);
+    }
+    if (moved) link.movedAt = now;
+    link.front = front;
   } else {
     hideBackTab();
     // The app was minimized or closed after it was up: come back as the widget.
@@ -615,6 +629,7 @@ function backToWidget(minimizeApp) {
   const link = appLink;
   if (!link) return;
   appLink = null;
+  clearTimeout(link.settle);
   hideBackTab();
   if (minimizeApp) link.helper.minimize();
   link.helper.stop();
@@ -654,7 +669,7 @@ function showBackTab(r, front) {
   const b = { x: Math.round(r.x + r.width / 2 - BACK_TAB[0] / 2), y: Math.round(r.y + 6), width: BACK_TAB[0], height: BACK_TAB[1] };
   const c = backTab.getBounds();
   if (c.x !== b.x || c.y !== b.y || c.width !== b.width || c.height !== b.height) backTab.setBounds(b);
-  if (!backTab.isVisible()) backTab.showInactive();
+  if (!backTab.isVisible()) { backTab.webContents.executeJavaScript('pop()').catch(() => {}); backTab.showInactive(); }
 }
 
 function hideBackTab() {

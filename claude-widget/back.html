@@ -23,6 +23,8 @@
 <body>
   <button id="b" title="Turn back into the widget">&#8617; Widget</button>
 <script>
+  // Replays the drop-in each time the tab reappears.
+  function pop() { const b = document.getElementById('b'); b.style.animation = 'none'; void b.offsetWidth; b.style.animation = ''; }
   let n = 0;
   document.getElementById('b').addEventListener('click', () => { document.title = 'back ' + (++n); });
 </script>
