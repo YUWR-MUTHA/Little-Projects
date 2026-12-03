@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>tab</title>
+<!-- The little "↩ Widget" tab that floats on the real Claude app's top edge. -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  button {
+    position: absolute; inset: 2px; border: 0; border-radius: 999px; cursor: pointer;
+    background: linear-gradient(to bottom, #e58a6c, #d97757 55%, #c4643f);
+    color: #fff; font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    box-shadow: 0 0 6px rgba(217, 119, 87, 0.7);
+    animation: drop 0.25s cubic-bezier(0.2, 0.9, 0.25, 1) both;
+    transition: filter 0.15s ease, transform 0.15s ease;
+  }
+  button:hover { filter: brightness(1.15); transform: scale(1.04); }
+  button:active { transform: scale(0.97); }
+  @keyframes drop { from { transform: translateY(-120%); opacity: 0; } to { transform: none; opacity: 1; } }
+</style>
+</head>
+<body>
+  <button id="b" title="Turn back into the widget">&#8617; Widget</button>
+<script>
+  let n = 0;
+  document.getElementById('b').addEventListener('click', () => { document.title = 'back ' + (++n); });
+</script>
+</body>
+</html>

@@ -4,6 +4,7 @@ const {
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
+const { watchClaudeApp } = require('./claude-app');
 
 // Don't let Chromium pause screen refreshes for windows it thinks are covered or hidden:
 // the frame clock needs them every refresh while something is moving.
@@ -25,7 +26,7 @@ const CORNER_ARM = 46;    // length of each arm of the L-shaped corner tab
 const TAB_GLOW = 14;      // extra transparent room around the strip for its glow
 const SLIDE_OUT_MS = 280; // sliding off the screen edge
 const SLIDE_IN_MS = 260;  // sliding back in
-const GROW_MS = 240;      // growing into the full-size Claude window and back
+const BACK_TAB = [118, 26]; // the "↩ Widget" tab shown over the Claude app
 const QUIET_MS = 120;     // after we move the window ourselves, ignore its move events this long
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
 const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
@@ -53,7 +54,6 @@ let outsideSince = 0;
 let overStripSince = 0;
 let samples = [];         // recent window positions while you drag, to measure speed
 let flingTimer = null;
-let big = null;           // while grown into a full-size window: what to go back to
 
 // ---------- remember position / size between launches ----------
 const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
@@ -64,7 +64,7 @@ function loadState() {
 
 function saveState() {
   try {
-    const bounds = big ? big.bounds : collapsed ? fullBounds : win.getBounds();
+    const bounds = appLink ? appLink.bounds : collapsed ? fullBounds : win.getBounds();
     fs.writeFileSync(stateFile(), JSON.stringify({ bounds, pinned }));
   } catch { /* not critical */ }
 }
@@ -79,13 +79,6 @@ const isInApp = (url) => {
   try {
     const host = new URL(url).hostname;
     return IN_APP_HOSTS.some((h) => host === h || host.endsWith('.' + h));
-  } catch { return false; }
-};
-
-const needsRoom = (url) => {
-  try {
-    const u = new URL(url);
-    return u.hostname === 'claude.ai' && /^\/(settings|upgrade)(\/|$)/.test(u.pathname);
   } catch { return false; }
 };
 
@@ -454,7 +447,6 @@ function endUserMove() {
   clearTimeout(moveTimer);
   if (!userMoving) return;
   userMoving = false;
-  if (big) { samples = []; return; } // the big window is a normal window: no flinging or docking
   const v = releaseVelocity();
   samples = [];
   if (v && Math.hypot(v.x, v.y) >= FLING_MIN) fling(v);
@@ -464,7 +456,7 @@ function endUserMove() {
 // ---------- fling physics ----------
 
 function recordSample() {
-  if (big || collapsed || animating || flingTimer || Date.now() < quietUntil) return;
+  if (collapsed || animating || flingTimer || Date.now() < quietUntil) return;
   const b = win.getBounds();
   const now = performance.now();
   const last = samples[samples.length - 1];
@@ -563,43 +555,110 @@ function setupUpdates() {
   setInterval(check, UPDATE_CHECK_EVERY);
 }
 
-// ---------- grow into the normal, full-size Claude and back ----------
-function animateBounds(from, to, done) {
-  tween(GROW_MS, easeInOut, (k) => win.setBounds({
-    x: lerp(from.x, to.x, k), y: lerp(from.y, to.y, k),
-    width: lerp(from.width, to.width, k), height: lerp(from.height, to.height, k),
-  }), () => { win.setBounds(to); layout(); if (done) done(); });
+// ---------- turn into the real Claude desktop app and back ----------
+// The widget hides and the Claude app opens on the same chat, in the same spot and size.
+// A small "↩ Widget" tab floats on the app's top edge to turn it back.
+let appLink = null; // while the real Claude app is standing in for the widget
+
+const hasClaudeApp = () => process.platform === 'win32' && !!app.getApplicationNameForProtocol('claude://');
+const toDip = (r) => (process.platform === 'win32' ? screen.screenToDipRect(null, r) : r);
+const toPhysical = (r) => (process.platform === 'win32' ? screen.dipToScreenRect(null, r) : r);
+
+function intoClaudeApp() {
+  if (appLink || animating) return;
+  if (flingTimer) stopFling();
+  const page = new URL(chat.webContents.getURL() || HOME_URL);
+  if (!hasClaudeApp()) { // no desktop app: the browser is the next best thing
+    shell.openExternal(page.href);
+    return;
+  }
+  if (collapsed) { hideTab(); collapsed = false; win.setBounds(fullBounds); }
+  const bounds = win.getBounds();
+  appLink = {
+    bounds, dock, pinned,
+    target: toPhysical(bounds),
+    started: Date.now(),
+    placedAt: 0,  // when we first put the app window in place
+    lastRect: null,
+  };
+  dock = null;
+  win.hide();
+  // Open the chat you're on (or a new one if you're not in a chat).
+  const where = /^\/(chat|project)\//.test(page.pathname) ? page.pathname : '/new';
+  shell.openExternal('claude://claude.ai' + where);
+  appLink.helper = watchClaudeApp(onClaudeApp);
 }
 
-function setBig(on) {
-  if (animating || !!big === on) return;
-  if (flingTimer) stopFling();
-  if (on) {
-    if (collapsed) { // bring it back out of the edge first, at its normal spot
-      hideTab();
-      collapsed = false;
-      win.setBounds(fullBounds);
-    }
-    if (win.isMinimized()) win.restore();
-    win.show();
-    const from = win.getBounds();
-    big = { bounds: from, dock, pinned };
-    dock = null; // no tucking away while big
-    setPinned(false); // a normal window while big (📌 still works)
-    const a = screen.getDisplayMatching(from).workArea;
-    bar.webContents.send('big', true);
-    animateBounds(from, a, () => { win.focus(); chat.webContents.focus(); });
-  } else {
-    const back = big;
-    big = null;
-    bar.webContents.send('big', false);
-    animateBounds(win.getBounds(), back.bounds, () => {
-      setPinned(back.pinned);
-      dock = back.dock;
-      outsideSince = 0;
-      if (dock) checkDock();
-    });
+function onClaudeApp({ state, front, rect }) {
+  const link = appLink;
+  if (!link) return;
+  const now = Date.now();
+  if (state === 'error' || (state !== 'shown' && !link.placedAt && now - link.started > 20000)) {
+    backToWidget(false); // the app never showed up
+    return;
   }
+  if (state === 'shown') {
+    // Put it where the widget was. Keep doing so for a moment: the app may still be
+    // restoring its own saved size while it starts up.
+    if (!link.placedAt) link.placedAt = now;
+    if (now - link.placedAt < 2500) link.helper.place(link.target);
+    link.lastRect = toDip(rect);
+    showBackTab(link.lastRect, front);
+  } else {
+    hideBackTab();
+    // The app was minimized or closed after it was up: come back as the widget.
+    if (link.placedAt && now - link.placedAt > 2500) backToWidget(false);
+  }
+}
+
+function backToWidget(minimizeApp) {
+  const link = appLink;
+  if (!link) return;
+  appLink = null;
+  hideBackTab();
+  if (minimizeApp) link.helper.minimize();
+  link.helper.stop();
+  // Come back in the app's spot and size, so it really feels like one window.
+  const r = link.lastRect && onScreen(link.lastRect) ? link.lastRect : link.bounds;
+  win.setBounds({ x: r.x, y: r.y, width: Math.max(MIN_SIZE[0], r.width), height: Math.max(MIN_SIZE[1], r.height) });
+  setPinned(link.pinned);
+  win.show();
+  win.focus();
+  chat.webContents.reload(); // pick up anything you did in the app
+  quietUntil = Date.now() + QUIET_MS;
+  outsideSince = 0;
+  dock = null;
+  checkDock();
+}
+
+let backTab = null;
+function createBackTab() {
+  backTab = new BrowserWindow({
+    show: false, frame: false, transparent: true, backgroundColor: '#00000000',
+    hasShadow: false, thickFrame: false, resizable: false, movable: false,
+    minimizable: false, maximizable: false, fullscreenable: false,
+    focusable: false, skipTaskbar: true, alwaysOnTop: true,
+  });
+  backTab.setAlwaysOnTop(true, 'pop-up-menu');
+  backTab.loadFile(path.join(__dirname, 'back.html'));
+  // The page asks to go back by changing its title (no extra plumbing needed).
+  backTab.webContents.on('page-title-updated', (event, title) => {
+    event.preventDefault();
+    if (title.startsWith('back')) backToWidget(true);
+  });
+}
+
+function showBackTab(r, front) {
+  if (!backTab || backTab.isDestroyed()) return;
+  if (!front) { hideBackTab(); return; } // only over the app while you're using it
+  const b = { x: Math.round(r.x + r.width / 2 - BACK_TAB[0] / 2), y: Math.round(r.y + 6), width: BACK_TAB[0], height: BACK_TAB[1] };
+  const c = backTab.getBounds();
+  if (c.x !== b.x || c.y !== b.y || c.width !== b.width || c.height !== b.height) backTab.setBounds(b);
+  if (!backTab.isVisible()) backTab.showInactive();
+}
+
+function hideBackTab() {
+  if (backTab && !backTab.isDestroyed() && backTab.isVisible()) backTab.hide();
 }
 
 // ---------- show / hide ----------
@@ -612,6 +671,7 @@ function showWidget() {
 }
 
 function toggleWidget() {
+  if (appLink) { backToWidget(true); return; }
   if (collapsed) { showWidget(); return; }
   if (win.isVisible() && win.isFocused() && !win.isMinimized()) {
     if (dock) { collapse(); win.blur(); } else win.hide();
@@ -659,13 +719,12 @@ function createWindow() {
     return { action: 'deny' };
   });
   // Pages that need the room of the full Claude (like settings) grow it automatically.
-  chat.webContents.on('did-navigate-in-page', (_e, url) => { if (needsRoom(url)) setBig(true); });
-  chat.webContents.on('did-navigate', (_e, url) => { if (needsRoom(url)) setBig(true); });
   chat.webContents.on('will-navigate', (event, url) => {
     if (!isInApp(url)) { event.preventDefault(); shell.openExternal(url); }
   });
 
   createTicker();
+  createBackTab();
   win.contentView.addChildView(bar);
   win.contentView.addChildView(chat);
   layout();
@@ -679,7 +738,8 @@ function createWindow() {
   win.on('resized', endUserMove);
   win.on('close', saveState);
   win.on('closed', () => {
-    for (const w of [tab, ticker]) if (w && !w.isDestroyed()) w.destroy();
+    if (appLink) { appLink.helper.stop(); appLink = null; }
+    for (const w of [tab, ticker, backTab]) if (w && !w.isDestroyed()) w.destroy();
   });
 
   createTab();
@@ -691,8 +751,8 @@ function createWindow() {
 // ---------- buttons in the bar ----------
 ipcMain.on('bar', (_event, cmd) => {
   switch (cmd) {
-    case 'pin': setPinned(!pinned); if (big) big.pinned = pinned; break;
-    case 'big': setBig(!big); break;
+    case 'pin': setPinned(!pinned); break;
+    case 'app': intoClaudeApp(); break;
     case 'new': chat.webContents.loadURL(HOME_URL); break;
     case 'back': if (chat.webContents.navigationHistory.canGoBack()) chat.webContents.navigationHistory.goBack(); break;
     case 'reload': chat.webContents.reload(); break;

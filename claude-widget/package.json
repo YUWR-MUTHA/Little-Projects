@@ -1,7 +1,7 @@
 {
   "name": "claude-widget",
   "productName": "Claude Widget",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "A small floating, draggable, always-on-top window for claude.ai",
   "main": "main.js",
   "scripts": {
@@ -18,7 +18,7 @@
   "build": {
     "appId": "local.claude-widget",
     "productName": "Claude Widget",
-    "files": ["main.js", "bar.html", "bar-preload.js", "ticker-preload.js", "handle.html"],
+    "files": ["main.js", "bar.html", "bar-preload.js", "ticker-preload.js", "handle.html", "back.html", "claude-app.js"],
     "publish": [
       {
         "provider": "generic",
