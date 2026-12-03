@@ -15,6 +15,11 @@ on:
 permissions:
   contents: write
 
+# Build one release at a time, in order, so an older build never overwrites a newer one.
+concurrency:
+  group: claude-widget-release
+  cancel-in-progress: false
+
 jobs:
   build-windows:
     runs-on: windows-latest

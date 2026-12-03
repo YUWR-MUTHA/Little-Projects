@@ -18,6 +18,11 @@ const PEEK = 6;           // thickness of the strip left showing on an edge
 const CORNER = 18;        // size of the square left showing in a corner
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
 const SHOW_DELAY = 150;   // ms the mouse must rest on the strip before it slides out
+
+// Flinging (let go of the bar while the mouse is moving)
+const FLING_MIN = 0.6;    // px/ms release speed needed to start a fling (~600 px/s)
+const FLING_HARD = 2.0;   // px/ms speed on hitting an edge that tucks it straight away
+const FRICTION = 0.0045;  // how quickly a fling slows down (higher = stops sooner)
 const UPDATE_CHECK_EVERY = 60 * 60 * 1000; // check for a new version hourly
 const ACCENT = '#d97757';
 const DARK = '#262624';
@@ -34,6 +39,8 @@ let moveTimer = null;
 let quietUntil = 0;       // ignore move/resize events we caused ourselves
 let outsideSince = 0;
 let overStripSince = 0;
+let samples = [];         // recent window positions while you drag, to measure speed
+let flingTimer = null;
 
 // ---------- remember position / size between launches ----------
 const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
@@ -104,7 +111,7 @@ function hasNeighbor(edge, display, b) {
 
 // After the user drops the window: snap it to a nearby edge/corner, or undock it.
 function checkDock() {
-  if (collapsed || animating) return;
+  if (collapsed || animating || flingTimer) return;
   const b = win.getBounds();
   const display = screen.getDisplayMatching(b);
   const a = display.workArea;
@@ -206,7 +213,7 @@ function expand(focus) {
 
 // Watch the mouse: slide out when it rests on the strip, tuck away when it leaves.
 function pollMouse() {
-  if (!dock || animating || userMoving || !win.isVisible() || win.isMinimized()) return;
+  if (!dock || animating || userMoving || flingTimer || !win.isVisible() || win.isMinimized()) return;
   const p = screen.getCursorScreenPoint();
   const b = win.getBounds();
   const near = { x: b.x - 2, y: b.y - 2, width: b.width + 4, height: b.height + 4 };
@@ -237,7 +244,89 @@ function endUserMove() {
   clearTimeout(moveTimer);
   if (!userMoving) return;
   userMoving = false;
-  checkDock();
+  const v = releaseVelocity();
+  samples = [];
+  if (v && Math.hypot(v.x, v.y) >= FLING_MIN) fling(v);
+  else checkDock();
+}
+
+// ---------- fling physics ----------
+
+function recordSample() {
+  if (collapsed || animating || flingTimer || Date.now() < quietUntil) return;
+  const b = win.getBounds();
+  const now = Date.now();
+  const last = samples[samples.length - 1];
+  // A pause or a resize starts a fresh measurement.
+  if (last && (now - last.t > 150 || last.w !== b.width || last.h !== b.height)) samples = [];
+  samples.push({ x: b.x, y: b.y, w: b.width, h: b.height, t: now });
+  if (samples.length > 30) samples.shift();
+}
+
+// Speed (px/ms) of the window over the last ~100 ms before you let go.
+function releaseVelocity() {
+  if (samples.length < 2) return null;
+  const last = samples[samples.length - 1];
+  if (Date.now() - last.t > 60) return null; // mouse had stopped before letting go
+  let ref = samples[samples.length - 2];
+  for (const s of samples) {
+    if (last.t - s.t <= 100) { ref = s; break; }
+  }
+  if (ref === last) ref = samples[samples.length - 2];
+  const dt = last.t - ref.t;
+  if (dt < 8) return null;
+  return { x: (last.x - ref.x) / dt, y: (last.y - ref.y) / dt };
+}
+
+function stopFling() {
+  clearInterval(flingTimer);
+  flingTimer = null;
+}
+
+function fling(v) {
+  stopFling();
+  dock = null;
+  const { width, height } = win.getBounds();
+  let { x, y } = win.getBounds();
+  let lastTick = Date.now();
+  quietUntil = Infinity;
+
+  const finish = (slammed) => {
+    stopFling();
+    quietUntil = Date.now() + 400;
+    checkDock();
+    if (!dock) return;
+    win.blur(); // flung away: let it tuck in once the mouse isn't over it
+    if (slammed) collapse();
+  };
+
+  flingTimer = setInterval(() => {
+    const now = Date.now();
+    const dt = Math.min(40, now - lastTick);
+    lastTick = now;
+    x += v.x * dt;
+    y += v.y * dt;
+
+    const b = { x: Math.round(x), y: Math.round(y), width, height };
+    const display = screen.getDisplayMatching(b);
+    const a = display.workArea;
+    let slammed = false;
+    const hit = (speed) => { if (speed >= FLING_HARD) slammed = true; };
+
+    // Screen edges are walls (edges shared with another monitor are not).
+    if (x < a.x && !hasNeighbor('left', display, b)) { x = a.x; hit(Math.abs(v.x)); v.x = 0; }
+    if (x + width > a.x + a.width && !hasNeighbor('right', display, b)) { x = a.x + a.width - width; hit(Math.abs(v.x)); v.x = 0; }
+    if (y < a.y && !hasNeighbor('top', display, b)) { y = a.y; hit(Math.abs(v.y)); v.y = 0; }
+    if (y + height > a.y + a.height && !hasNeighbor('bottom', display, b)) { y = a.y + a.height - height; hit(Math.abs(v.y)); v.y = 0; }
+
+    const slow = Math.exp(-FRICTION * dt);
+    v.x *= slow;
+    v.y *= slow;
+    win.setBounds({ x: Math.round(x), y: Math.round(y), width, height });
+
+    if (slammed) finish(true);
+    else if (Math.hypot(v.x, v.y) < 0.05) finish(false);
+  }, 16);
 }
 
 // ---------- automatic updates (from GitHub releases) ----------
@@ -329,7 +418,9 @@ function createWindow() {
   setPinned(pinned);
 
   win.on('resize', () => { layout(); onUserMoveOrResize(); });
-  win.on('move', onUserMoveOrResize);
+  win.on('move', () => { recordSample(); onUserMoveOrResize(); });
+  // Grabbing it while it's gliding catches it.
+  win.on('will-move', () => { if (flingTimer) { stopFling(); quietUntil = 0; } });
   win.on('moved', endUserMove);     // Windows / macOS: fired when the drag ends
   win.on('resized', endUserMove);
   win.on('close', saveState);
