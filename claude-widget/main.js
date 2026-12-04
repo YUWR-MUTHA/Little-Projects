@@ -27,6 +27,7 @@ const TAB_GLOW = 14;      // extra transparent room around the strip for its glo
 const SLIDE_OUT_MS = 280; // sliding off the screen edge
 const SLIDE_IN_MS = 260;  // sliding back in
 const BACK_TAB = [118, 26]; // the "↩ Widget" tab shown over the Claude app
+const PLACE_AGAIN_AT = [500, 1500]; // ms after the app shows up: re-check its spot and size
 const BACK_TAB_SETTLE = 120; // ms the app window must sit still before the tab comes back
 const QUIET_MS = 120;     // after we move the window ourselves, ignore its move events this long
 const HIDE_DELAY = 700;   // ms the mouse must be away before it tucks away
@@ -599,10 +600,14 @@ function onClaudeApp({ state, front, rect }) {
     return;
   }
   if (state === 'shown') {
-    // Put it where the widget was. Keep doing so for a moment: the app may still be
-    // restoring its own saved size while it starts up.
-    if (!link.placedAt) link.placedAt = now;
-    if (now - link.placedAt < 2500) link.helper.place(link.target);
+    // Put it where the widget was, then check twice more in case the app was still
+    // restoring its own saved size while it started up. After that, leave it alone.
+    if (!link.placedAt) { link.placedAt = now; link.placeTimes = PLACE_AGAIN_AT.slice(); link.helper.place(link.target); }
+    if (link.placeTimes.length && now - link.placedAt >= link.placeTimes[0]) {
+      link.placeTimes.shift();
+      const t = link.target;
+      if (rect.x !== t.x || rect.y !== t.y || rect.width !== t.width || rect.height !== t.height) link.helper.place(t);
+    }
     const r = toDip(rect);
     const moved = link.lastRect && (r.x !== link.lastRect.x || r.y !== link.lastRect.y ||
       r.width !== link.lastRect.width || r.height !== link.lastRect.height);

@@ -19,13 +19,13 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int hh, uint f);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
-  [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint p);
 }
 "@
 # (a StreamReader so reading commands doesn't block the loop)
 $in = New-Object System.IO.StreamReader([Console]::OpenStandardInput())
 $task = $in.ReadLineAsync()
-[void][W]::timeBeginPeriod(1)  # precise short sleeps
+# Run at low priority so it never competes with the app you're using.
+(Get-Process -Id $PID).PriorityClass = 'BelowNormal'
 $h = [IntPtr]::Zero
 $last = ''
 $lastAt = 0
@@ -66,7 +66,7 @@ while ($true) {
     $last = $msg
     $lastAt = $now
   }
-  [System.Threading.Thread]::Sleep(4)
+  [System.Threading.Thread]::Sleep(16)  # about 60 checks a second
 }
 `;
 
